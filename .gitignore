@@ -1,0 +1,17 @@
+# secrets
+.env
+
+# proprietary client documents - never push these
+SOPs/
+uploads/
+ingestion/extracted/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+
+# os / editor
+.DS_Store
+.vscode/
+.claude/

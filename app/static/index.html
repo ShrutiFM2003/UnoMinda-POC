@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SOP Assistant</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 0; background: #f2f3f5; color: #1a1a1a;
+    display: flex; height: 100vh;
+  }
+
+  /* --- Sidebar --- */
+  #sidebar {
+    width: 260px; flex-shrink: 0; background: #1f2126; color: #e7e7ea;
+    display: flex; flex-direction: column; padding: 0.8rem;
+  }
+  #sidebar h2 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: #9a9ba3; margin: 0.6rem 0.4rem 0.4rem; }
+  #newChatBtn {
+    display: flex; align-items: center; gap: 0.5rem; padding: 0.55rem 0.7rem; border-radius: 8px;
+    border: 1px solid #3a3c43; background: transparent; color: #e7e7ea; cursor: pointer; font-size: 0.88rem; text-align: left;
+  }
+  #newChatBtn:hover { background: #2a2c33; }
+  #sessionList { flex: 1; overflow-y: auto; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.15rem; }
+  .session-item {
+    padding: 0.55rem 0.7rem; border-radius: 8px; cursor: pointer; font-size: 0.85rem;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #cfd0d4;
+    display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;
+  }
+  .session-item:hover { background: #2a2c33; }
+  .session-item.active { background: #343640; color: #fff; }
+  .session-item .del { opacity: 0; font-size: 0.75rem; color: #9a9ba3; }
+  .session-item:hover .del { opacity: 1; }
+  .session-item .del:hover { color: #e05d44; }
+
+  /* --- Main chat column --- */
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header {
+    padding: 0.9rem 1.25rem; background: #fff; border-bottom: 1px solid #e3e4e7;
+    font-weight: 600; font-size: 1.05rem;
+  }
+  header span { font-weight: 400; color: #777; font-size: 0.85rem; margin-left: 0.5rem; }
+
+  #chat {
+    flex: 1; overflow-y: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 0.9rem;
+  }
+  .row { display: flex; }
+  .row.user { justify-content: flex-end; }
+  .bubble {
+    max-width: 70%; padding: 0.65rem 0.9rem; border-radius: 12px; line-height: 1.45; font-size: 0.92rem;
+    white-space: pre-wrap;
+  }
+  .row.assistant .bubble { background: #fff; border: 1px solid #e3e4e7; border-bottom-left-radius: 2px; }
+  .row.user .bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 2px; }
+  .bubble.pending { color: #777; font-style: italic; }
+
+  .summary-card { border: 1px solid #e3e4e7; border-radius: 8px; padding: 0.7rem 0.9rem; margin-top: 0.4rem; background: #fafafa; }
+  .summary-card .stat { font-size: 0.85rem; color: #333; }
+  .flag {
+    border-left: 3px solid #d9822b; background: #fff8ef; padding: 0.45rem 0.65rem;
+    margin-top: 0.4rem; font-size: 0.82rem; border-radius: 0 6px 6px 0;
+  }
+  .flag b { text-transform: uppercase; font-size: 0.68rem; color: #a85d00; letter-spacing: 0.02em; }
+  details summary { cursor: pointer; font-size: 0.82rem; color: #2563eb; margin-top: 0.5rem; }
+  details pre { font-size: 0.72rem; background: #f5f5f5; padding: 0.6rem; border-radius: 6px; overflow-x: auto; max-height: 280px; }
+
+  #inputbar {
+    display: flex; gap: 0.5rem; align-items: center; padding: 0.8rem 1.25rem;
+    background: #fff; border-top: 1px solid #e3e4e7;
+  }
+  #inputbar input[type=text] {
+    flex: 1; padding: 0.6rem 0.8rem; border: 1px solid #d7d8db; border-radius: 20px; font-size: 0.92rem; outline: none;
+  }
+  #inputbar input[type=text]:focus { border-color: #2563eb; }
+  #attachBtn, #sendBtn {
+    border: none; background: #f0f1f3; color: #333; width: 2.3rem; height: 2.3rem; border-radius: 50%;
+    cursor: pointer; font-size: 1.05rem; display: flex; align-items: center; justify-content: center;
+  }
+  #sendBtn { background: #2563eb; color: #fff; }
+  #sendBtn:disabled, #attachBtn:disabled { opacity: 0.5; cursor: default; }
+</style>
+</head>
+<body>
+  <div id="sidebar">
+    <button id="newChatBtn">+ New chat</button>
+    <h2>History</h2>
+    <div id="sessionList"></div>
+  </div>
+
+  <div id="main">
+    <header>SOP Assistant <span>extraction PoC — upload an SOP to read its flowchart structure</span></header>
+    <div id="chat"></div>
+    <div id="inputbar">
+      <input id="fileInput" type="file" accept="application/pdf" style="display:none">
+      <button id="attachBtn" title="Attach an SOP PDF">📎</button>
+      <input id="textInput" type="text" placeholder="Ask a question about the uploaded SOP...">
+      <button id="sendBtn">➤</button>
+    </div>
+  </div>
+
+<script>
+const chatEl = document.getElementById('chat');
+const sessionListEl = document.getElementById('sessionList');
+const fileInput = document.getElementById('fileInput');
+const attachBtn = document.getElementById('attachBtn');
+const textInput = document.getElementById('textInput');
+const sendBtn = document.getElementById('sendBtn');
+const newChatBtn = document.getElementById('newChatBtn');
+
+const STORAGE_KEY = 'sopAssistantSessions';
+
+/** @type {{id:string, title:string, createdAt:number, messages:{role:string,html:string}[], lastDocument:any}[]} */
+let sessions = [];
+let activeId = null;
+
+function loadSessions() {
+  try { sessions = JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }
+  catch { sessions = []; }
+}
+function saveSessions() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+}
+function getActive() {
+  return sessions.find(s => s.id === activeId);
+}
+
+function newSession() {
+  const s = { id: crypto.randomUUID(), title: 'New chat', createdAt: Date.now(), messages: [], lastDocument: null };
+  sessions.unshift(s);
+  activeId = s.id;
+  saveSessions();
+  renderSidebar();
+  renderChat();
+}
+
+function selectSession(id) {
+  activeId = id;
+  renderSidebar();
+  renderChat();
+}
+
+function deleteSession(id, evt) {
+  evt.stopPropagation();
+  sessions = sessions.filter(s => s.id !== id);
+  saveSessions();
+  if (activeId === id) {
+    if (sessions.length) activeId = sessions[0].id;
+    else { newSession(); return; }
+  }
+  renderSidebar();
+  renderChat();
+}
+
+function renderSidebar() {
+  sessionListEl.innerHTML = '';
+  sessions.forEach(s => {
+    const item = document.createElement('div');
+    item.className = 'session-item' + (s.id === activeId ? ' active' : '');
+    item.innerHTML = `<span>${escapeHtml(s.title)}</span><span class="del">✕</span>`;
+    item.addEventListener('click', () => selectSession(s.id));
+    item.querySelector('.del').addEventListener('click', e => deleteSession(s.id, e));
+    sessionListEl.appendChild(item);
+  });
+}
+
+function renderChat() {
+  chatEl.innerHTML = '';
+  const s = getActive();
+  if (!s) return;
+  if (s.messages.length === 0) {
+    appendMessage('assistant', welcomeHtml());
+  } else {
+    s.messages.forEach(m => addRowToDom(m.role, m.html));
+  }
+}
+
+function welcomeHtml() {
+  return "Hi! Attach an SOP PDF (📎) and I'll read its flowchart — steps, decisions, connectors, forms — and tell you what I'm confident about vs. what needs a human to check.";
+}
+
+function addRowToDom(role, html) {
+  const row = document.createElement('div');
+  row.className = 'row ' + role;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.innerHTML = html;
+  row.appendChild(bubble);
+  chatEl.appendChild(row);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return bubble;
+}
+
+/** Adds a message, persists it to the active session, and returns its DOM bubble
+    (for later in-place updates, e.g. replacing a "pending" message). */
+function appendMessage(role, html) {
+  const s = getActive();
+  const entry = { role, html };
+  s.messages.push(entry);
+  saveSessions();
+  return { bubble: addRowToDom(role, html), entry };
+}
+
+function updateMessage(entry, bubble, html) {
+  entry.html = html;
+  bubble.innerHTML = html;
+  saveSessions();
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+attachBtn.addEventListener('click', () => fileInput.click());
+newChatBtn.addEventListener('click', newSession);
+
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files[0];
+  fileInput.value = '';
+  if (!file) return;
+
+  appendMessage('user', `📎 ${escapeHtml(file.name)}`);
+  const { bubble, entry } = appendMessage('assistant', 'Reading and extracting structure... (calls Gemini, can take a minute)');
+  bubble.classList.add('pending');
+  attachBtn.disabled = true;
+
+  const form = new FormData();
+  form.append('file', file);
+
+  try {
+    const res = await fetch('/api/documents/upload', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+
+    const s = getActive();
+    s.lastDocument = data;
+    if (s.title === 'New chat') s.title = `${data.document.code} — ${data.document.title}`;
+
+    bubble.classList.remove('pending');
+
+    let html = `<b>${escapeHtml(data.document.code)}</b> — ${escapeHtml(data.document.title)} (Rev ${escapeHtml(data.revision)})`;
+    html += `<div class="summary-card">`;
+    html += `<div class="stat">${data.step_count} workflow steps · ${data.transition_count} transitions · `;
+    html += data.needs_review_count
+      ? `<b style="color:#a85d00">${data.needs_review_count} flagged for review</b></div>`
+      : `no items flagged for review</div>`;
+
+    if (data.needs_review_count) {
+      html += data.needs_review.map(f =>
+        `<div class="flag"><b>${escapeHtml(f.kind)}</b> ${escapeHtml(String(f.id))}<br>${escapeHtml(f.note || '')}</div>`
+      ).join('');
+    }
+    html += `</div>`;
+    html += `<details><summary>View full extraction JSON</summary><pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre></details>`;
+
+    updateMessage(entry, bubble, html);
+    renderSidebar();
+  } catch (err) {
+    bubble.classList.remove('pending');
+    updateMessage(entry, bubble, 'Extraction failed: ' + escapeHtml(err.message));
+  } finally {
+    attachBtn.disabled = false;
+  }
+});
+
+function sendText() {
+  const q = textInput.value.trim();
+  if (!q) return;
+  appendMessage('user', escapeHtml(q));
+  textInput.value = '';
+  const s = getActive();
+  appendMessage('assistant',
+    s.lastDocument
+      ? "I can't answer questions about the document yet — only extraction is wired up so far. The retrieval/answer-generation backend (query normaliser, router, RAG over PostgreSQL + vector search) still needs to be built before I can actually answer this."
+      : "Attach an SOP PDF first (📎) — and note that question-answering isn't built yet either way; only extraction is working right now."
+  );
+}
+
+sendBtn.addEventListener('click', sendText);
+textInput.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
+
+// --- init ---
+loadSessions();
+if (sessions.length === 0) newSession();
+else { activeId = sessions[0].id; renderSidebar(); renderChat(); }
+</script>
+</body>
+</html>
