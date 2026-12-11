@@ -2,95 +2,263 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOP Assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    margin: 0; background: #f2f3f5; color: #1a1a1a;
-    display: flex; height: 100vh;
+  /* Design tokens. Layout: dark sidebar rail + light content column,
+     a conversational tool read top-to-bottom, not a dashboard. */
+  :root {
+    color-scheme: light;
+    --bg: #f3f4f7;
+    --surface: #ffffff;
+    --surface-alt: #f7f8fa;
+    --border: #e3e5eb;
+    --border-strong: #d4d7df;
+    --text: #15171e;
+    --text-muted: #666a76;
+    --text-faint: #9398a3;
+    --accent: #4338ca;
+    --accent-strong: #332a9e;
+    --accent-soft: #edebfc;
+    --danger: #dc3545;
+    --danger-strong: #b42333;
+    --warning-border: #d9822b;
+    --warning-bg: #fff8ef;
+    --warning-text: #a85d00;
+    --radius-sm: 7px;
+    --radius-md: 11px;
+    --radius-lg: 16px;
+    --shadow-md: 0 8px 24px rgba(21,23,30,0.12);
+    --shadow-lg: 0 20px 56px rgba(21,23,30,0.22);
+    --font-display: 'Outfit', 'Segoe UI', sans-serif;
+    --font-body: 'Source Sans 3', 'Segoe UI', sans-serif;
+
+    --side-bg: #15161c;
+    --side-surface: #1b1c24;
+    --side-border: #2a2c36;
+    --side-text: #e8e9ee;
+    --side-text-muted: #8d8f9c;
+    --side-hover: #212330;
+    --side-active: #292b3a;
   }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--font-body);
+    background: var(--bg); color: var(--text);
+    display: flex; overflow: hidden;
+  }
+  ::selection { background: var(--accent-soft); color: var(--accent-strong); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { font-family: inherit; }
+
+  /* Thin, quiet scrollbars */
+  #sessionList::-webkit-scrollbar, #chat::-webkit-scrollbar, #pdfModal iframe { scrollbar-width: thin; }
+  #sessionList::-webkit-scrollbar, #chat::-webkit-scrollbar { width: 8px; }
+  #sessionList::-webkit-scrollbar-thumb { background: #31333f; border-radius: 8px; }
+  #chat::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
 
   /* --- Sidebar --- */
   #sidebar {
-    width: 260px; flex-shrink: 0; background: #1f2126; color: #e7e7ea;
-    display: flex; flex-direction: column; padding: 0.8rem;
+    width: 272px; flex-shrink: 0; background: var(--side-bg); color: var(--side-text);
+    display: flex; flex-direction: column; padding: 1rem 0.85rem;
   }
-  #sidebar h2 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: #9a9ba3; margin: 0.6rem 0.4rem 0.4rem; }
+  #sidebarBrand {
+    display: flex; align-items: center; gap: 0.55rem; padding: 0 0.3rem 1rem;
+    font-family: var(--font-display); font-weight: 600; font-size: 1.02rem; color: #fff;
+  }
+  #sidebarBrand .mark {
+    width: 1.8rem; height: 1.8rem; border-radius: 8px; flex-shrink: 0;
+    background: linear-gradient(145deg, var(--accent), #6a5cf0);
+    display: flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 700;
+  }
   #newChatBtn {
-    display: flex; align-items: center; gap: 0.5rem; padding: 0.55rem 0.7rem; border-radius: 8px;
-    border: 1px solid #3a3c43; background: transparent; color: #e7e7ea; cursor: pointer; font-size: 0.88rem; text-align: left;
+    display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 0.75rem; border-radius: var(--radius-sm);
+    border: 1px solid var(--side-border); background: var(--side-surface); color: var(--side-text);
+    cursor: pointer; font-size: 0.88rem; font-weight: 500; text-align: left; transition: background 0.15s, border-color 0.15s;
   }
-  #newChatBtn:hover { background: #2a2c33; }
-  #sessionList { flex: 1; overflow-y: auto; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.15rem; }
+  #newChatBtn:hover { background: var(--side-hover); border-color: #3a3d4a; }
+  #sidebar h2 {
+    font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--side-text-muted); margin: 1.1rem 0.4rem 0.4rem;
+  }
+  #sessionList { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 0.15rem; }
   .session-item {
-    padding: 0.55rem 0.7rem; border-radius: 8px; cursor: pointer; font-size: 0.85rem;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #cfd0d4;
-    display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;
+    padding: 0.55rem 0.65rem; border-radius: var(--radius-sm); cursor: pointer; font-size: 0.85rem;
+    color: #cfd0d9; display: flex; align-items: center; gap: 0.4rem; transition: background 0.12s;
   }
-  .session-item:hover { background: #2a2c33; }
-  .session-item.active { background: #343640; color: #fff; }
-  .session-item .del { opacity: 0; font-size: 0.75rem; color: #9a9ba3; }
-  .session-item:hover .del { opacity: 1; }
-  .session-item .del:hover { color: #e05d44; }
+  .session-item:hover { background: var(--side-hover); }
+  .session-item.active { background: var(--side-active); color: #fff; box-shadow: inset 2px 0 0 var(--accent); }
+  .session-item .title {
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .session-item .rename-input {
+    flex: 1; min-width: 0; background: var(--side-bg); color: #fff; border: 1px solid #434657;
+    border-radius: 4px; padding: 0.15rem 0.35rem; font-size: 0.85rem; font-family: inherit; outline: none;
+  }
+  .session-item .icons { flex-shrink: 0; display: flex; gap: 0.2rem; opacity: 0; transition: opacity 0.12s; }
+  .session-item:hover .icons { opacity: 1; }
+  .session-item .rename, .session-item .del {
+    flex-shrink: 0; font-size: 0.78rem; color: var(--side-text-muted); width: 1.35rem; height: 1.35rem;
+    display: flex; align-items: center; justify-content: center; border-radius: 5px; cursor: pointer; transition: background 0.12s, color 0.12s;
+  }
+  .session-item .rename:hover { color: #fff; background: #383b4a; }
+  .session-item .del:hover { color: #fff; background: var(--danger); }
 
   /* --- Main chat column --- */
-  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
   header {
-    padding: 0.9rem 1.25rem; background: #fff; border-bottom: 1px solid #e3e4e7;
-    font-weight: 600; font-size: 1.05rem;
+    display: flex; align-items: center; gap: 0.65rem;
+    padding: 0.85rem 1.4rem; background: var(--surface); border-bottom: 1px solid var(--border);
   }
-  header span { font-weight: 400; color: #777; font-size: 0.85rem; margin-left: 0.5rem; }
+  header .brand-title { font-family: var(--font-display); font-weight: 600; font-size: 1.08rem; color: var(--text); }
+  header .brand-subtitle { font-weight: 400; color: var(--text-muted); font-size: 0.83rem; }
 
   #chat {
-    flex: 1; overflow-y: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 0.9rem;
+    flex: 1; overflow-y: auto; padding: 1.6rem clamp(1rem, 6vw, 6rem) 1.2rem;
+    display: flex; flex-direction: column; gap: 1rem;
   }
   .row { display: flex; }
   .row.user { justify-content: flex-end; }
   .bubble {
-    max-width: 70%; padding: 0.65rem 0.9rem; border-radius: 12px; line-height: 1.45; font-size: 0.92rem;
-    white-space: pre-wrap;
+    max-width: 92%; padding: 0.7rem 0.95rem; border-radius: var(--radius-md); line-height: 1.5; font-size: 0.93rem;
   }
-  .row.assistant .bubble { background: #fff; border: 1px solid #e3e4e7; border-bottom-left-radius: 2px; }
-  .row.user .bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 2px; }
-  .bubble.pending { color: #777; font-style: italic; }
+  .row.user .bubble { max-width: 70%; }
+  .row.assistant .bubble { background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 3px; box-shadow: 0 1px 2px rgba(21,23,30,0.04); }
+  .row.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 3px; white-space: pre-wrap; }
+  .bubble.pending { color: var(--text-muted); }
 
-  .summary-card { border: 1px solid #e3e4e7; border-radius: 8px; padding: 0.7rem 0.9rem; margin-top: 0.4rem; background: #fafafa; }
-  .summary-card .stat { font-size: 0.85rem; color: #333; }
-  .flag {
-    border-left: 3px solid #d9822b; background: #fff8ef; padding: 0.45rem 0.65rem;
-    margin-top: 0.4rem; font-size: 0.82rem; border-radius: 0 6px 6px 0;
+  /* Animated "thinking" dots */
+  .typing { display: inline-flex; gap: 0.22rem; align-items: center; padding: 0.15rem 0; }
+  .typing span {
+    width: 0.4rem; height: 0.4rem; border-radius: 50%; background: var(--text-faint);
+    animation: typingPulse 1.1s ease-in-out infinite;
   }
-  .flag b { text-transform: uppercase; font-size: 0.68rem; color: #a85d00; letter-spacing: 0.02em; }
-  details summary { cursor: pointer; font-size: 0.82rem; color: #2563eb; margin-top: 0.5rem; }
-  details pre { font-size: 0.72rem; background: #f5f5f5; padding: 0.6rem; border-radius: 6px; overflow-x: auto; max-height: 280px; }
+  .typing span:nth-child(2) { animation-delay: 0.15s; }
+  .typing span:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes typingPulse { 0%, 80%, 100% { opacity: 0.3; transform: scale(0.85); } 40% { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .typing span { animation: none; opacity: 0.7; } }
+
+  /* Empty-state welcome card */
+  .welcome-card { display: flex; gap: 0.8rem; align-items: flex-start; }
+  .welcome-card .icon {
+    width: 2.1rem; height: 2.1rem; border-radius: 8px; flex-shrink: 0;
+    background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 1.05rem;
+  }
+  .welcome-card .title { font-family: var(--font-display); font-weight: 600; font-size: 0.98rem; margin-bottom: 0.25rem; }
+  .welcome-card .body { color: var(--text-muted); font-size: 0.88rem; line-height: 1.5; }
+
+  /* Rendered markdown inside an assistant bubble */
+  .bubble p { margin: 0 0 0.6em; }
+  .bubble p:last-child { margin-bottom: 0; }
+  .bubble ul, .bubble ol { margin: 0.3em 0 0.6em 1.2em; padding: 0; }
+  .bubble li { margin-bottom: 0.2em; }
+  .bubble h1, .bubble h2, .bubble h3, .bubble h4 { font-family: var(--font-display); font-size: 1em; margin: 0.8em 0 0.3em; }
+  .bubble h1:first-child, .bubble h2:first-child, .bubble h3:first-child, .bubble h4:first-child { margin-top: 0; }
+  .bubble code { background: var(--surface-alt); padding: 0.15em 0.35em; border-radius: 4px; font-size: 0.85em; }
+  .bubble pre { background: var(--surface-alt); border: 1px solid var(--border); padding: 0.65em; border-radius: var(--radius-sm); overflow-x: auto; }
+  .bubble pre code { background: none; padding: 0; border: none; }
+  .bubble .mermaid {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 0.7rem; margin: 0.5rem 0; overflow-x: auto; text-align: center;
+  }
+  .bubble hr { border: none; border-top: 1px solid var(--border); margin: 0.6em 0; }
+  .bubble blockquote { margin: 0.4em 0; padding-left: 0.7em; border-left: 3px solid var(--border-strong); color: var(--text-muted); }
+
+  .summary-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.75rem 0.95rem; margin-top: 0.5rem; background: var(--surface-alt); }
+  .summary-card .stat { font-size: 0.85rem; color: var(--text); }
+  .flag {
+    border-left: 3px solid var(--warning-border); background: var(--warning-bg); padding: 0.5rem 0.7rem;
+    margin-top: 0.5rem; font-size: 0.82rem; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+  .flag b { text-transform: uppercase; font-size: 0.68rem; color: var(--warning-text); letter-spacing: 0.03em; }
+  details summary { cursor: pointer; font-size: 0.82rem; color: var(--accent); margin-top: 0.5rem; font-weight: 500; }
+  details summary:hover { color: var(--accent-strong); }
+  details pre { font-size: 0.72rem; background: var(--surface-alt); border: 1px solid var(--border); padding: 0.6rem; border-radius: var(--radius-sm); overflow-x: auto; max-height: 280px; }
+
+  .src-link {
+    display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; color: var(--accent);
+    padding: 0.1rem 0; transition: color 0.12s;
+  }
+  .src-link:hover { color: var(--accent-strong); text-decoration: underline; }
+
+  /* --- PDF viewer modal --- */
+  #pdfModal, #confirmModal {
+    display: none; position: fixed; inset: 0; background: rgba(15,16,22,0.55);
+    align-items: center; justify-content: center; backdrop-filter: blur(1.5px);
+  }
+  #pdfModal { z-index: 50; }
+  #confirmModal { z-index: 60; }
+  #pdfModal.open, #confirmModal.open { display: flex; }
+  #pdfModalCard {
+    background: var(--surface); width: min(1400px, 96vw); height: min(96vh, 1600px);
+    border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: var(--shadow-lg);
+  }
+  #pdfModalHeader {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0.75rem 1.1rem; border-bottom: 1px solid var(--border); font-size: 0.92rem; font-weight: 600;
+    font-family: var(--font-display);
+  }
+  #pdfModalClose {
+    border: none; background: var(--surface-alt); width: 1.9rem; height: 1.9rem; border-radius: 50%;
+    cursor: pointer; font-size: 0.95rem; display: flex; align-items: center; justify-content: center; transition: background 0.12s;
+  }
+  #pdfModalClose:hover { background: var(--border); }
+  #pdfModal iframe { flex: 1; border: none; width: 100%; }
+
+  /* --- Confirm dialog --- */
+  #confirmModalCard {
+    background: var(--surface); width: min(380px, 90vw); border-radius: var(--radius-lg); padding: 1.3rem 1.4rem;
+    box-shadow: var(--shadow-lg);
+  }
+  #confirmModalCard p { margin: 0 0 1.1rem; font-size: 0.92rem; color: var(--text); line-height: 1.5; }
+  #confirmModalActions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+  #confirmModalActions button {
+    border: none; border-radius: var(--radius-sm); padding: 0.5rem 1rem; font-size: 0.85rem; font-weight: 500; cursor: pointer; transition: background 0.12s;
+  }
+  #confirmCancelBtn { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border) !important; }
+  #confirmCancelBtn:hover { background: var(--border); }
+  #confirmOkBtn { background: var(--danger); color: #fff; }
+  #confirmOkBtn:hover { background: var(--danger-strong); }
 
   #inputbar {
-    display: flex; gap: 0.5rem; align-items: center; padding: 0.8rem 1.25rem;
-    background: #fff; border-top: 1px solid #e3e4e7;
+    display: flex; gap: 0.6rem; align-items: center; padding: 0.9rem clamp(1rem, 6vw, 6rem);
+    background: var(--surface); border-top: 1px solid var(--border);
   }
   #inputbar input[type=text] {
-    flex: 1; padding: 0.6rem 0.8rem; border: 1px solid #d7d8db; border-radius: 20px; font-size: 0.92rem; outline: none;
+    flex: 1; padding: 0.65rem 0.95rem; border: 1px solid var(--border-strong); border-radius: 22px;
+    font-size: 0.92rem; font-family: inherit; outline: none; background: var(--surface-alt); transition: border-color 0.12s, background 0.12s;
   }
-  #inputbar input[type=text]:focus { border-color: #2563eb; }
+  #inputbar input[type=text]:focus { border-color: var(--accent); background: var(--surface); }
   #attachBtn, #sendBtn {
-    border: none; background: #f0f1f3; color: #333; width: 2.3rem; height: 2.3rem; border-radius: 50%;
-    cursor: pointer; font-size: 1.05rem; display: flex; align-items: center; justify-content: center;
+    border: none; background: var(--surface-alt); color: var(--text-muted); width: 2.4rem; height: 2.4rem; border-radius: 50%;
+    cursor: pointer; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; transition: background 0.12s, transform 0.08s;
+    flex-shrink: 0;
   }
-  #sendBtn { background: #2563eb; color: #fff; }
+  #attachBtn:hover { background: var(--border); }
+  #sendBtn { background: var(--accent); color: #fff; }
+  #sendBtn:hover:not(:disabled) { background: var(--accent-strong); }
+  #sendBtn:active:not(:disabled) { transform: scale(0.94); }
   #sendBtn:disabled, #attachBtn:disabled { opacity: 0.5; cursor: default; }
 </style>
 </head>
 <body>
   <div id="sidebar">
+    <div id="sidebarBrand"><span class="mark">SA</span> SOP Assistant</div>
     <button id="newChatBtn">+ New chat</button>
     <h2>History</h2>
     <div id="sessionList"></div>
   </div>
 
   <div id="main">
-    <header>SOP Assistant <span>extraction PoC — upload an SOP to read its flowchart structure</span></header>
+    <header>
+      <div class="brand-title">SOP Assistant</div>
+      <div class="brand-subtitle">Upload an SOP to read its flowchart structure</div>
+    </header>
     <div id="chat"></div>
     <div id="inputbar">
       <input id="fileInput" type="file" accept="application/pdf" style="display:none">
@@ -100,7 +268,37 @@
     </div>
   </div>
 
+  <div id="pdfModal">
+    <div id="pdfModalCard">
+      <div id="pdfModalHeader">
+        <span id="pdfModalTitle"></span>
+        <button id="pdfModalClose" title="Close">✕</button>
+      </div>
+      <iframe id="pdfModalFrame"></iframe>
+    </div>
+  </div>
+
+  <div id="confirmModal">
+    <div id="confirmModalCard">
+      <p id="confirmModalText"></p>
+      <div id="confirmModalActions">
+        <button id="confirmCancelBtn">Cancel</button>
+        <button id="confirmOkBtn">Delete</button>
+      </div>
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
 <script>
+if (typeof mermaid !== 'undefined') {
+  mermaid.initialize({
+    startOnLoad: false, theme: 'neutral', securityLevel: 'loose',
+    flowchart: { curve: 'stepAfter' },
+  });
+}
+
 const chatEl = document.getElementById('chat');
 const sessionListEl = document.getElementById('sessionList');
 const fileInput = document.getElementById('fileInput');
@@ -143,14 +341,18 @@ function selectSession(id) {
 
 function deleteSession(id, evt) {
   evt.stopPropagation();
-  sessions = sessions.filter(s => s.id !== id);
-  saveSessions();
-  if (activeId === id) {
-    if (sessions.length) activeId = sessions[0].id;
-    else { newSession(); return; }
-  }
-  renderSidebar();
-  renderChat();
+  const target = sessions.find(s => s.id === id);
+  if (!target) return;
+  confirmAction(`Delete "${target.title}"? This cannot be undone.`, () => {
+    sessions = sessions.filter(s => s.id !== id);
+    saveSessions();
+    if (activeId === id) {
+      if (sessions.length) activeId = sessions[0].id;
+      else { newSession(); return; }
+    }
+    renderSidebar();
+    renderChat();
+  });
 }
 
 function renderSidebar() {
@@ -158,10 +360,47 @@ function renderSidebar() {
   sessions.forEach(s => {
     const item = document.createElement('div');
     item.className = 'session-item' + (s.id === activeId ? ' active' : '');
-    item.innerHTML = `<span>${escapeHtml(s.title)}</span><span class="del">✕</span>`;
+    item.innerHTML =
+      `<span class="title">${escapeHtml(s.title)}</span>` +
+      `<span class="icons">` +
+      `<span class="rename" title="Rename chat">✎</span>` +
+      `<span class="del" title="Delete chat">✕</span>` +
+      `</span>`;
     item.addEventListener('click', () => selectSession(s.id));
+    item.querySelector('.rename').addEventListener('click', e => startRenameSession(s.id, e));
     item.querySelector('.del').addEventListener('click', e => deleteSession(s.id, e));
     sessionListEl.appendChild(item);
+  });
+}
+
+function startRenameSession(id, evt) {
+  evt.stopPropagation();
+  const item = evt.target.closest('.session-item');
+  const s = sessions.find(x => x.id === id);
+  if (!s || !item) return;
+
+  const titleSpan = item.querySelector('.title');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'rename-input';
+  input.value = s.title;
+  titleSpan.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const commit = () => {
+    if (done) return;
+    done = true;
+    const val = input.value.trim();
+    if (val) { s.title = val; saveSessions(); }
+    renderSidebar();
+  };
+  input.addEventListener('click', e => e.stopPropagation());
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); done = true; renderSidebar(); }
   });
 }
 
@@ -172,15 +411,21 @@ function renderChat() {
   if (s.messages.length === 0) {
     appendMessage('assistant', welcomeHtml());
   } else {
-    s.messages.forEach(m => addRowToDom(m.role, m.html));
+    s.messages.forEach(m => addRowToDom(m.role, m.html, m));
   }
 }
 
 function welcomeHtml() {
-  return "Hi! Attach an SOP PDF (📎) and I'll read its flowchart — steps, decisions, connectors, forms — and tell you what I'm confident about vs. what needs a human to check.";
+  return `<div class="welcome-card">
+    <span class="icon">📎</span>
+    <div>
+      <div class="title">Attach an SOP to get started</div>
+      <div class="body">I'll read its flowchart — steps, decisions, connectors, forms — then you can ask questions about it, request a diagram of any part of the flow, and jump straight to the source page for any answer.</div>
+    </div>
+  </div>`;
 }
 
-function addRowToDom(role, html) {
+function addRowToDom(role, html, entry) {
   const row = document.createElement('div');
   row.className = 'row ' + role;
   const bubble = document.createElement('div');
@@ -189,23 +434,73 @@ function addRowToDom(role, html) {
   row.appendChild(bubble);
   chatEl.appendChild(row);
   chatEl.scrollTop = chatEl.scrollHeight;
+  renderMermaidBlocks(bubble, entry);
   return bubble;
+}
+
+/** Turns any ```mermaid fenced code block marked's output left as
+    <pre><code class="language-mermaid"> into a rendered diagram. If
+    `entry` (the session's saved message record) is given, the rendered
+    SVG is written back into it so reopening the session later shows the
+    diagram without re-running mermaid. */
+function renderMermaidBlocks(bubble, entry) {
+  const codeBlocks = bubble.querySelectorAll('pre > code.language-mermaid');
+  codeBlocks.forEach(code => {
+    const div = document.createElement('div');
+    div.className = 'mermaid';
+    div.textContent = code.textContent;
+    code.parentElement.replaceWith(div);
+  });
+
+  const toRender = Array.from(bubble.querySelectorAll('div.mermaid:not([data-processed])'));
+  if (!toRender.length) return;
+  if (typeof mermaid === 'undefined') {
+    toRender.forEach(div => {
+      div.insertAdjacentHTML('afterbegin', '<p style="color:var(--warning-text);font-size:0.8rem;margin:0 0 0.4rem">⚠ Diagram library failed to load (check network/ad-blocker).</p>');
+    });
+    return;
+  }
+  mermaid.run({ nodes: toRender }).then(() => {
+    if (entry) { entry.html = bubble.innerHTML; saveSessions(); }
+  }).catch(err => {
+    console.error('mermaid render failed', err);
+    toRender.forEach(div => {
+      div.setAttribute('data-processed', 'true');
+      div.innerHTML =
+        '<p style="color:var(--warning-text);font-size:0.8rem;margin:0 0 0.4rem">⚠ Could not render this diagram (' +
+        escapeHtml(String(err && err.message || err)) + ')</p><pre style="text-align:left">' +
+        escapeHtml(div.textContent) + '</pre>';
+    });
+    if (entry) { entry.html = bubble.innerHTML; saveSessions(); }
+  });
 }
 
 /** Adds a message, persists it to the active session, and returns its DOM bubble
     (for later in-place updates, e.g. replacing a "pending" message). */
-function appendMessage(role, html) {
+function appendMessage(role, html, text) {
   const s = getActive();
-  const entry = { role, html };
+  const entry = { role, html, text };
   s.messages.push(entry);
   saveSessions();
-  return { bubble: addRowToDom(role, html), entry };
+  return { bubble: addRowToDom(role, html, entry), entry };
 }
 
-function updateMessage(entry, bubble, html) {
+function updateMessage(entry, bubble, html, text) {
   entry.html = html;
+  if (text !== undefined) entry.text = text;
   bubble.innerHTML = html;
   saveSessions();
+  renderMermaidBlocks(bubble, entry);
+}
+
+/** Plain-text Q&A turns only (skips upload/system messages that have no
+    `text`), for sending as conversation history to the chat API. */
+function historyForApi() {
+  const s = getActive();
+  if (!s) return [];
+  return s.messages
+    .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text)
+    .map(m => ({ role: m.role, content: m.text }));
 }
 
 function escapeHtml(s) {
@@ -221,7 +516,7 @@ fileInput.addEventListener('change', async () => {
   if (!file) return;
 
   appendMessage('user', `📎 ${escapeHtml(file.name)}`);
-  const { bubble, entry } = appendMessage('assistant', 'Reading and extracting structure... (calls Gemini, can take a minute)');
+  const { bubble, entry } = appendMessage('assistant', 'Reading and extracting structure... (can take a minute)');
   bubble.classList.add('pending');
   attachBtn.disabled = true;
 
@@ -241,18 +536,9 @@ fileInput.addEventListener('change', async () => {
 
     let html = `<b>${escapeHtml(data.document.code)}</b> — ${escapeHtml(data.document.title)} (Rev ${escapeHtml(data.revision)})`;
     html += `<div class="summary-card">`;
-    html += `<div class="stat">${data.step_count} workflow steps · ${data.transition_count} transitions · `;
-    html += data.needs_review_count
-      ? `<b style="color:#a85d00">${data.needs_review_count} flagged for review</b></div>`
-      : `no items flagged for review</div>`;
-
-    if (data.needs_review_count) {
-      html += data.needs_review.map(f =>
-        `<div class="flag"><b>${escapeHtml(f.kind)}</b> ${escapeHtml(String(f.id))}<br>${escapeHtml(f.note || '')}</div>`
-      ).join('');
-    }
+    html += `<div class="stat">${data.step_count} workflow steps · ${data.transition_count} transitions · ${data.chunk_count} chunks indexed for search</div>`;
     html += `</div>`;
-    html += `<details><summary>View full extraction JSON</summary><pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre></details>`;
+    html += `<div>You can now ask questions about this document below.</div>`;
 
     updateMessage(entry, bubble, html);
     renderSidebar();
@@ -264,21 +550,113 @@ fileInput.addEventListener('change', async () => {
   }
 });
 
-function sendText() {
+/** First-message auto-titling, like ChatGPT/Gemini: once a chat gets its
+    first real question, that becomes its sidebar title instead of the
+    generic "New chat" placeholder. */
+function maybeTitleFromQuery(query) {
+  const s = getActive();
+  if (!s || s.title !== 'New chat') return;
+  const trimmed = query.length > 48 ? query.slice(0, 47).trimEnd() + '…' : query;
+  s.title = trimmed;
+  saveSessions();
+  renderSidebar();
+}
+
+async function sendText() {
   const q = textInput.value.trim();
   if (!q) return;
-  appendMessage('user', escapeHtml(q));
+  const history = historyForApi();
+  maybeTitleFromQuery(q);
+  appendMessage('user', escapeHtml(q), q);
   textInput.value = '';
-  const s = getActive();
-  appendMessage('assistant',
-    s.lastDocument
-      ? "I can't answer questions about the document yet — only extraction is wired up so far. The retrieval/answer-generation backend (query normaliser, router, RAG over PostgreSQL + vector search) still needs to be built before I can actually answer this."
-      : "Attach an SOP PDF first (📎) — and note that question-answering isn't built yet either way; only extraction is working right now."
-  );
+
+  const { bubble, entry } = appendMessage('assistant', '<span class="typing"><span></span><span></span><span></span></span>');
+  bubble.classList.add('pending');
+  sendBtn.disabled = true;
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: q, history }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+
+    bubble.classList.remove('pending');
+
+    let html = DOMPurify.sanitize(marked.parse(data.answer));
+    if (data.sources && data.sources.length) {
+      const sourceLines = data.sources.map(s => {
+        const label = `${s.document_code} rev${s.revision_number}`;
+        const code = escapeHtml(s.document_code);
+        const rev = escapeHtml(s.revision_number);
+        const page = s.top_page || 1;
+        return `<div style="margin-bottom:0.4rem">` +
+          `<span class="src-link" data-code="${code}" data-rev="${rev}" data-page="${page}">📄 <b>${escapeHtml(label)}</b> — view p.${page}</span>` +
+          `</div>`;
+      }).join('');
+      html += `<details><summary>${data.sources.length} document${data.sources.length === 1 ? '' : 's'} referenced</summary>${sourceLines}</details>`;
+    }
+    updateMessage(entry, bubble, html, data.answer);
+  } catch (err) {
+    bubble.classList.remove('pending');
+    updateMessage(entry, bubble, 'Failed to get an answer: ' + escapeHtml(err.message));
+  } finally {
+    sendBtn.disabled = false;
+  }
 }
 
 sendBtn.addEventListener('click', sendText);
 textInput.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
+
+// --- PDF source viewer modal ---
+const pdfModal = document.getElementById('pdfModal');
+const pdfModalFrame = document.getElementById('pdfModalFrame');
+const pdfModalTitle = document.getElementById('pdfModalTitle');
+const pdfModalClose = document.getElementById('pdfModalClose');
+
+function openPdfModal(code, rev, page) {
+  pdfModalTitle.textContent = `${code} rev${rev}`;
+  pdfModalFrame.src = `/api/documents/${encodeURIComponent(code)}/${encodeURIComponent(rev)}/pdf#page=${page}`;
+  pdfModal.classList.add('open');
+}
+function closePdfModal() {
+  pdfModal.classList.remove('open');
+  pdfModalFrame.src = '';
+}
+pdfModalClose.addEventListener('click', closePdfModal);
+pdfModal.addEventListener('click', e => { if (e.target === pdfModal) closePdfModal(); });
+
+// --- Confirm dialog (used for destructive actions like deleting a chat) ---
+const confirmModal = document.getElementById('confirmModal');
+const confirmModalText = document.getElementById('confirmModalText');
+const confirmCancelBtn = document.getElementById('confirmCancelBtn');
+const confirmOkBtn = document.getElementById('confirmOkBtn');
+let confirmHandler = null;
+
+function confirmAction(message, onConfirm) {
+  confirmModalText.textContent = message;
+  confirmHandler = onConfirm;
+  confirmModal.classList.add('open');
+}
+function closeConfirmModal() {
+  confirmModal.classList.remove('open');
+  confirmHandler = null;
+}
+confirmCancelBtn.addEventListener('click', closeConfirmModal);
+confirmModal.addEventListener('click', e => { if (e.target === confirmModal) closeConfirmModal(); });
+confirmOkBtn.addEventListener('click', () => {
+  const handler = confirmHandler;
+  closeConfirmModal();
+  if (handler) handler();
+});
+
+chatEl.addEventListener('click', e => {
+  const link = e.target.closest('.src-link');
+  if (!link) return;
+  openPdfModal(link.dataset.code, link.dataset.rev, link.dataset.page);
+});
 
 // --- init ---
 loadSessions();

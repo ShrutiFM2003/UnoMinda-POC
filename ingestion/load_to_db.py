@@ -1,0 +1,33 @@
+"""
+Load the hand-built SOP-0719 extraction (extract_sop0719.py) into PostgreSQL
+and index it for semantic search.
+
+Run from the project root: python -m ingestion.load_to_db
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from app.db import create_all, get_session
+from app.indexer import index_document_version
+from app.loader import load_extraction
+from ingestion.extract_sop0719 import extraction
+
+if __name__ == "__main__":
+    create_all()
+    session = get_session()
+    try:
+        version = load_extraction(session, extraction)
+        chunk_count = index_document_version(session, version, extraction)
+        print(
+            f"Loaded {extraction.document.code} rev{version.revision_number} "
+            f"(document_version.id={version.id}), indexed {chunk_count} chunks"
+        )
+    finally:
+        session.close()

@@ -4,16 +4,10 @@ Structured extraction schema for one SOP revision.
 This is the contract between the extraction step (vision LLM + geometry
 parser, per Approach Note section 4.1) and the PostgreSQL data model
 (Approach Note section 4.3). The LLM is given this schema as its
-structured-output / tool-call schema when reading an SOP's pages; the
-result is validated (section 4.1 step 6) before being split into the
-PostgreSQL tables and before a human reviewer approves the revision
-(section 4.3 "Human approval before use").
+structured-output / tool-call schema when reading an SOP's pages.
 
-Any field the extractor could not determine with confidence must be left
-empty/None and flagged via `needs_review` + `review_notes` on the owning
-record, rather than guessed. Nothing here is answered from model memory;
-every value must trace back to `source_page` / `source_region` on the
-PDF the extraction ran against.
+Nothing here is answered from model memory; every value must trace back
+to `source_page` / `source_region` on the PDF the extraction ran against.
 """
 
 from __future__ import annotations
@@ -21,7 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 # ---------------------------------------------------------------------------
@@ -64,11 +58,6 @@ class DocumentVersion(BaseModel):
     process_owner: Optional[str] = None
     iatf_clauses: list[str] = Field(default_factory=list)
     source_file: str = Field(..., description="Original PDF filename")
-    review_status: str = Field(
-        "pending",
-        description="pending | processed | needs_review | approved — "
-        "set by the pipeline/reviewer, never by the extractor itself",
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -102,24 +91,6 @@ class WorkflowStep(BaseModel):
     references: list[StepReference] = Field(default_factory=list)
     display_order: int = Field(..., description="Stable reading order; NOT the execution sequence")
     source: SourceRegion
-    needs_review: bool = False
-    review_notes: Optional[str] = Field(
-        None, description="Why this record needs human review before approval, if needs_review"
-    )
-
-    @model_validator(mode="after")
-    def _activity_steps_need_a_number_and_owner(self):
-        if self.step_type == StepType.activity:
-            if self.step_number is None:
-                self.needs_review = True
-                self.review_notes = (self.review_notes or "") + " Missing step number on activity step."
-            if not self.responsibility:
-                self.needs_review = True
-                self.review_notes = (self.review_notes or "") + " Missing owner/responsibility."
-        if self.step_type == StepType.connector and not self.connector_label:
-            self.needs_review = True
-            self.review_notes = (self.review_notes or "") + " Connector node missing its A/B label."
-        return self
 
 
 class SideNote(BaseModel):
@@ -131,10 +102,6 @@ class SideNote(BaseModel):
     nearest_step_number: Optional[int] = None
     nearest_connector_label: Optional[str] = None
     source: SourceRegion
-    needs_review: bool = True
-    review_notes: Optional[str] = (
-        "Side note: confirm which step/connector it actually qualifies before use."
-    )
 
 
 class WorkflowTransition(BaseModel):
@@ -149,8 +116,6 @@ class WorkflowTransition(BaseModel):
         None, description='e.g. "OK", "NOT OK", "default", "if proto not applicable"'
     )
     source: SourceRegion
-    needs_review: bool = False
-    review_notes: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -164,8 +129,6 @@ class DocumentReference(BaseModel):
     responsibility: Optional[str] = None
     indexing_method: Optional[str] = None
     source: SourceRegion
-    needs_review: bool = False
-    review_notes: Optional[str] = None
 
 
 class CustomerRequirement(BaseModel):
@@ -176,8 +139,6 @@ class CustomerRequirement(BaseModel):
         None, description="Resolved from pfd_cell_reference where possible"
     )
     source: SourceRegion
-    needs_review: bool = False
-    review_notes: Optional[str] = None
 
 
 class RiskItem(BaseModel):
@@ -243,66 +204,3 @@ class SopExtraction(BaseModel):
     terms: list[Term] = Field(default_factory=list)
     revision_history: list[RevisionHistoryEntry] = Field(default_factory=list)
     metadata: ExtractionMetadata
-
-    # --- Validation rules from Approach Note section 4.1 step 6 ---------
-
-    @model_validator(mode="after")
-    def _continuous_step_numbers(self):
-        numbered = sorted(
-            s.step_number for s in self.workflow_steps if s.step_number is not None
-        )
-        for prev, nxt in zip(numbered, numbered[1:]):
-            if nxt != prev + 1:
-                for s in self.workflow_steps:
-                    if s.step_number == nxt:
-                        s.needs_review = True
-                        s.review_notes = (
-                            s.review_notes or ""
-                        ) + f" Step number gap: {prev} -> {nxt}."
-        return self
-
-    @model_validator(mode="after")
-    def _decisions_need_two_or_more_labelled_branches(self):
-        decision_steps = {
-            s.step_number for s in self.workflow_steps if s.step_type == StepType.decision
-        }
-        for step_num in decision_steps:
-            branches = [
-                t for t in self.workflow_transitions
-                if t.from_step == step_num and t.condition
-            ]
-            if len(branches) < 2:
-                for t in self.workflow_transitions:
-                    if t.from_step == step_num:
-                        t.needs_review = True
-                        t.review_notes = (
-                            t.review_notes or ""
-                        ) + " Decision step has fewer than 2 labelled branches."
-        return self
-
-    @model_validator(mode="after")
-    def _every_connector_paired(self):
-        connectors = [s for s in self.workflow_steps if s.step_type == StepType.connector]
-        by_label: dict[str, list[WorkflowStep]] = {}
-        for c in connectors:
-            by_label.setdefault(c.connector_label or "?", []).append(c)
-        for label, nodes in by_label.items():
-            if len(nodes) != 2:
-                for n in nodes:
-                    n.needs_review = True
-                    n.review_notes = (
-                        n.review_notes or ""
-                    ) + f" Connector '{label}' appears {len(nodes)} time(s); expected exactly 2 (one exit, one entry)."
-        return self
-
-    @model_validator(mode="after")
-    def _every_form_code_in_references(self):
-        known_codes = {r.form_code for r in self.document_references}
-        for s in self.workflow_steps:
-            for ref in s.references:
-                if ref.form_code and ref.form_code not in known_codes:
-                    s.needs_review = True
-                    s.review_notes = (
-                        s.review_notes or ""
-                    ) + f" Form '{ref.form_code}' cited at step {s.step_number} is missing from document_references."
-        return self

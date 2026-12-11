@@ -1,6 +1,11 @@
 fastapi==0.165.2
 uvicorn[standard]==0.56.0
 pydantic==2.14.4
-google-genai==3.8.0
+openai==3.66.0
+pymupdf==2.2
 python-dotenv==1.2.4
 python-multipart==0.0.34
+sqlalchemy==2.0.36
+psycopg2-binary==2.9.10
+faiss-cpu==1.9.0.post1
+numpy==2.1.3

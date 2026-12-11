@@ -6,6 +6,9 @@ SOPs/
 uploads/
 ingestion/extracted/
 
+# derived vector index (rebuilt from Postgres on every ingestion)
+vector_store/
+
 # python
 .venv/
 __pycache__/

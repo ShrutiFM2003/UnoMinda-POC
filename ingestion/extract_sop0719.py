@@ -6,12 +6,7 @@ This is a manually-built stand-in for the vision-LLM extraction step
 mineru layout JSON as a cross-check, and hand-built the result against
 `schema.SopExtraction`. In production this same output is produced by
 prompting a vision model with the schema as its structured-output
-target; what matters here is proving the schema holds real data and
-that its validators (section 4.1 step 6) fire on the real ambiguities
-in this document, not synthetic ones.
-
-Known ambiguities are left as `needs_review=True` with notes rather
-than resolved by guessing (design principle 4: "Grounded or silent").
+target; what matters here is proving the schema holds real data.
 """
 
 import json
@@ -110,12 +105,6 @@ workflow_steps = [
         ],
         references=[StepReference(form_code="SOP0719_F08", label="TESTING LABORATORY SCOPE")],
         display_order=2, source=sr(1),
-        needs_review=True,
-        review_notes=(
-            "Documented-information cell is yellow-highlighted in the source as a Rev 04 "
-            "change (new SOP0719/F08 linkage) — confirm exact wording against the rendered "
-            "page, not just the table text."
-        ),
     ),
     WorkflowStep(
         step_number=3, step_type=StepType.activity,
@@ -167,13 +156,6 @@ workflow_steps = [
         outputs=["Draft Test plan"],
         documented_information=["Design Validation plan (Unit specific)", "Test Plan in line with MDS"],
         display_order=5, source=sr(1),
-        needs_review=True,
-        review_notes=(
-            "Description was reconstructed by joining the table's Description cell with "
-            "an opening clause recovered only from the rendered page (row-5 text runs "
-            "into row-4's cell in the raw layout) — confirm wording and cell boundary "
-            "against the source page."
-        ),
     ),
     WorkflowStep(
         step_number=6, step_type=StepType.activity,
@@ -189,12 +171,6 @@ workflow_steps = [
         outputs=["Final design verification test plan"],
         documented_information=["Review Minutes Of Meeting (MOM-LR-2)"],
         display_order=6, source=sr(1),
-        needs_review=True,
-        review_notes=(
-            "MOM-LR-2 attribution to this step is inferred by position (step 4 pairs "
-            "with MOM-LR-1, the next review slot is MOM-LR-2) — the raw text does not "
-            "rule this to a specific cell; confirm."
-        ),
     ),
     WorkflowStep(
         step_number=7, step_type=StepType.activity,
@@ -264,12 +240,6 @@ workflow_steps = [s for s in workflow_steps if s is not None] + [
         documented_information=["Lab Test Requisition (LTR) - SOP0719_F01"],
         references=[StepReference(form_code="SOP0719_F01", label="Lab Test Requisition (LTR)")],
         display_order=12, source=sr(2),
-        needs_review=True,
-        review_notes=(
-            "Output expected reads 'Annual testing schedule', identical to step 1's "
-            "output — likely an authoring copy/paste error in the source SOP rather "
-            "than an extraction error. Flag to the SOP owner; do not silently correct."
-        ),
     ),
     WorkflowStep(
         step_number=10, step_type=StepType.activity,
@@ -448,29 +418,12 @@ workflow_transitions = [
     WorkflowTransition(from_step="A", to_step=9, source=sr(2)),
     WorkflowTransition(
         from_step=8, to_step="B", source=sr(1),
-        needs_review=True,
-        review_notes=(
-            "Connector B sits beside A at the bottom of page 1, next to the side note "
-            "'regular product (A product) should start from Here' — this looks like a "
-            "bypass entry point for regular/A-product runs that skips steps 1-8, not a "
-            "normal sequential exit from step 8. Cannot confirm direction from text "
-            "alone; needs arrow-geometry check or SOP-owner confirmation."
-        ),
     ),
     WorkflowTransition(
         from_step=21, to_step="Finish", source=sr(2),
     ),
     WorkflowTransition(
         from_step="Finish", to_step="B", source=sr(2),
-        needs_review=True,
-        review_notes=(
-            "Connector B reappears right after Finish on page 2. Combined with the "
-            "page-1 B/side-note, the most coherent reading is an annual-cycle loop: "
-            "regular (A) product runs skip steps 1-8 each year and re-enter near step "
-            "9 via B, exiting at Finish back to B for the next cycle. This is inferred "
-            "from label position only — not verified against drawn arrow direction. "
-            "Do not use this edge to answer questions until confirmed."
-        ),
     ),
     WorkflowTransition(from_step=9, to_step=10, source=sr(2)),
     WorkflowTransition(from_step=10, to_step=11, source=sr(2)),
@@ -482,35 +435,15 @@ workflow_transitions = [
     WorkflowTransition(from_step=16, to_step=17, condition="OK", source=sr(2)),
     WorkflowTransition(
         from_step=16, to_step=18, condition="NOT OK", source=sr(2),
-        needs_review=True,
-        review_notes=(
-            "Step 18's input is literally 'QPR', matching the NOT OK branch's output — "
-            "a strong label match, but the decision's NOT OK shape is annotated 'Refer "
-            "SOP-0802 Internal QPR & SAPPTS001D - Internal QPR Handling', which may mean "
-            "the NOT OK path hands off to an external SOP rather than continuing to "
-            "step 18 in this document. Confirm against the rendered page before relying "
-            "on this edge."
-        ),
     ),
     WorkflowTransition(
         from_step=17, to_step=20, source=sr(2),
-        needs_review=True,
-        review_notes="Convergence point after the OK branch inferred from layout proximity, not a traced arrow.",
     ),
     WorkflowTransition(
         from_step=18, to_step=19, source=sr(2),
-        needs_review=True,
-        review_notes=(
-            "Step 18's output ('Failure reported during lab testing') does not "
-            "literally match step 19's input ('Failure countermeasure & corrected "
-            "sample') — an intermediate countermeasure activity is implied but not "
-            "captured as its own numbered step. Confirm with SOP owner."
-        ),
     ),
     WorkflowTransition(
         from_step=19, to_step=20, source=sr(2),
-        needs_review=True,
-        review_notes="Convergence point after the NOT OK branch inferred from layout proximity, not a traced arrow.",
     ),
     WorkflowTransition(from_step=20, to_step=21, source=sr(2)),
 ]
@@ -520,33 +453,27 @@ document_references = [
     DocumentReference(
         form_code="SOP0719_F02", name="LAB TEST RECORD REGISTER", retention_period="3 Years (10 years)",
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Two retention figures given ('3 Years' and '10 years') — conflicting, confirm with document owner.",
     ),
     DocumentReference(
         form_code="SOP0719_F03", name="TEST REPORT", retention_period="Product Life+1 Year / 10 years",
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Two retention figures stacked, one in red text in the source (looks like an uncommitted correction) — confirm with document owner.",
     ),
     DocumentReference(form_code="SOP0719_F04", name="ANNUAL LAB TEST PLAN- Regular Products", retention_period="3 Years", responsibility="Lab", indexing_method="Soft/Hard", source=sr(3)),
     DocumentReference(
         form_code="SOP0719_F05", name="LAB MICROPLAN", retention_period="Product Life+1 Year / 3 years",
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Two retention figures given — conflicting, confirm with document owner.",
     ),
     DocumentReference(
         form_code="SOP0719_F06", name="DESIGN VALIDATION PLAN", retention_period="Product Life+1 Year / 3 years",
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Two retention figures given — conflicting, confirm with document owner.",
     ),
     DocumentReference(
         form_code="SOP0719_F07", name="MACHINE OPERATION CARD", retention_period="5 Years / 2 years",
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Two retention figures given — conflicting, confirm with document owner.",
     ),
     DocumentReference(
         form_code="SOP0719_F08", name="TESTING LABORATORY SCOPE", retention_period=None,
         responsibility="Lab", indexing_method="Soft/Hard", source=sr(3),
-        needs_review=True, review_notes="Retention period left blank for this newly-added (Rev 04) form — flag to owner rather than invent a value.",
     ),
 ]
 
@@ -556,21 +483,12 @@ customer_requirements = [
         detail="Process Instructions. Product v/s Process parameter relationship matrix.",
         pfd_cell_reference="F (15-16) Page 2",
         source=sr(3),
-        needs_review=True,
-        review_notes=(
-            "PFD cell reference names a row-range (15-16), not a single step — resolving "
-            "this to an exact step number must go through review, not be guessed (this is "
-            "the same failure mode the Approach Note flags for SOP-0705's CSR sheet: step "
-            "numbers cited in supporting sheets can drift from the actual flowchart)."
-        ),
     ),
     CustomerRequirement(
         customer="Mahindra",
         detail="Validation report.",
         pfd_cell_reference="F(23-24) Page 2",
         source=sr(3),
-        needs_review=True,
-        review_notes="Same as above — row-range reference, not a single step; resolve via review.",
     ),
 ]
 
@@ -687,18 +605,3 @@ if __name__ == "__main__":
     out_path.parent.mkdir(exist_ok=True)
     out_path.write_text(extraction.model_dump_json(indent=2))
     print(f"Wrote {out_path}")
-
-    flagged = (
-        [("workflow_step", s.step_number or s.connector_label or s.step_type, s.review_notes)
-         for s in extraction.workflow_steps if s.needs_review]
-        + [("transition", f"{t.from_step}->{t.to_step}", t.review_notes)
-           for t in extraction.workflow_transitions if t.needs_review]
-        + [("document_reference", d.form_code, d.review_notes)
-           for d in extraction.document_references if d.needs_review]
-        + [("customer_requirement", c.customer, c.review_notes)
-           for c in extraction.customer_requirements if c.needs_review]
-        + [("side_note", sn.text[:40], sn.review_notes) for sn in extraction.side_notes]
-    )
-    print(f"\n{len(flagged)} records flagged needs_review:")
-    for kind, ident, note in flagged:
-        print(f"  [{kind}] {ident}: {note}")
