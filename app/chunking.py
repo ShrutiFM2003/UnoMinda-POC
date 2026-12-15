@@ -34,33 +34,47 @@ def _index_transitions(
 
 
 def _step_label(key: int | str) -> str:
-    return f"step {key}" if isinstance(key, int) else f"connector {key}"
+    return f"step {key}" if isinstance(key, int) else str(key)
+
+
+def _walk_forward(key: int | str, from_map: dict, visited: set | None = None) -> int | str:
+    """Follow from_step->to_step hops through unnumbered side-branch boxes
+    (e.g. a secondary NOT-OK column) until reaching a numbered step, Start
+    or Finish, so a step's "Leads to" summary names the real destination
+    rather than stopping on an intermediate hop. Stops early (returning
+    the hop reached so far) if a link is ambiguous (not exactly one
+    outgoing transition) or a cycle is detected."""
+    visited = visited or set()
+    while isinstance(key, str) and key not in ("Start", "Finish") and key not in visited:
+        visited.add(key)
+        further = from_map.get(key, [])
+        if len(further) != 1:
+            break
+        key = further[0].to_step
+    return key
+
+
+def _walk_backward(key: int | str, to_map: dict, visited: set | None = None) -> int | str:
+    """Mirror of `_walk_forward` for tracing a "Preceded by" chain back
+    through unnumbered side-branch boxes to its real origin."""
+    visited = visited or set()
+    while isinstance(key, str) and key not in ("Start", "Finish") and key not in visited:
+        visited.add(key)
+        further = to_map.get(key, [])
+        if len(further) != 1:
+            break
+        key = further[0].from_step
+    return key
 
 
 def _outgoing(step_number: int, from_map: dict) -> list[tuple[int | str, str | None]]:
-    """(target, condition) for each path out of a step, resolved one hop through
-    a page-break connector so the flow reads continuously."""
-    results = []
-    for t in from_map.get(step_number, []):
-        target = t.to_step
-        if isinstance(target, str):
-            further = from_map.get(target, [])
-            if len(further) == 1:
-                target = further[0].to_step
-        results.append((target, t.condition))
-    return results
+    """(target, condition) for each path out of a step, resolved through
+    any unnumbered side-branch chain so the flow reads continuously."""
+    return [(_walk_forward(t.to_step, from_map), t.condition) for t in from_map.get(step_number, [])]
 
 
 def _incoming(step_number: int, to_map: dict) -> list[tuple[int | str, str | None]]:
-    results = []
-    for t in to_map.get(step_number, []):
-        source = t.from_step
-        if isinstance(source, str):
-            further = to_map.get(source, [])
-            if len(further) == 1:
-                source = further[0].from_step
-        results.append((source, t.condition))
-    return results
+    return [(_walk_backward(t.from_step, to_map), t.condition) for t in to_map.get(step_number, [])]
 
 
 def build_chunks(extraction: SopExtraction) -> list[Chunk]:
@@ -112,6 +126,9 @@ def build_chunks(extraction: SopExtraction) -> list[Chunk]:
                 ref_step_number=s.step_number,
             )
         )
+
+    for h in extraction.page_headings:
+        chunks.append(Chunk(chunk_type="heading", text=h.text, page_number=h.source.page_number))
 
     for r in extraction.risks:
         text = f"Issue: {r.issue}\nRisk: {r.risk}"

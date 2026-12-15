@@ -26,6 +26,7 @@ from app.schema import (
     OpportunityItem,
     RevisionHistoryEntry,
     RiskItem,
+    PageHeading,
     SideNote,
     SopExtraction,
     SourceRegion,
@@ -39,11 +40,18 @@ from app.schema import (
 
 class RawStep(BaseModel):
     step_number: Optional[int] = Field(
-        None, description="None for start/finish/connector nodes with no step number"
+        None, description="None for start/finish nodes, or an unnumbered side-branch box, with no step number"
     )
-    step_type: str = Field(..., description="one of: start, activity, decision, connector, end")
+    step_type: str = Field(
+        ...,
+        description='one of: start, activity, decision, end. Never "connector" — a lettered '
+        "page-break connector is not a real step; resolve through it in workflow_transitions instead "
+        "of recording it here",
+    )
     label: str = Field(..., description="the flow-box text, e.g. the activity name or decision question")
-    connector_label: Optional[str] = Field(None, description='for step_type="connector" only, e.g. "A"')
+    connector_label: Optional[str] = Field(
+        None, description="leave null — connectors are not recorded as steps"
+    )
     responsibility: Optional[str] = None
     description: list[str] = Field(
         default_factory=list, description="activity/description column, split into bullet points"
@@ -72,8 +80,16 @@ class RawSideNote(BaseModel):
 
 
 class RawTransition(BaseModel):
-    from_step: str = Field(..., description='step number as a string, or a connector label, or "Start"')
-    to_step: str = Field(..., description='step number as a string, or a connector label, or "Finish"')
+    from_step: str = Field(
+        ...,
+        description='step number as a string, "Start", or an unnumbered side-branch box\'s own text — '
+        "never a connector letter, resolve through it instead",
+    )
+    to_step: str = Field(
+        ...,
+        description='step number as a string, "Finish", or an unnumbered side-branch box\'s own text — '
+        "never a connector letter, resolve through it instead",
+    )
     condition: Optional[str] = Field(None, description='e.g. "OK", "NOT OK"; omit for a default/unlabelled path')
     page_number: int
     uncertain: bool = Field(
@@ -111,6 +127,17 @@ class RawOpportunityItem(BaseModel):
     issue: str
     opportunity: str
     control_reference: Optional[str] = None
+    page_number: int
+
+
+class RawPageHeading(BaseModel):
+    text: str = Field(
+        ...,
+        description="A standalone heading/title that applies to a whole table or section on "
+        "this page (e.g. 'RISK AND OPPORTUNITY ASSESSMENT (Reviewed once in 12 months)' above "
+        "the risk/opportunity tables), captured verbatim including any cadence/scope/owner it "
+        "states. Not a per-row or per-column label within a table.",
+    )
     page_number: int
 
 
@@ -167,6 +194,7 @@ class RawSopExtraction(BaseModel):
     customer_requirements: list[RawCustomerRequirement] = Field(default_factory=list)
     risks: list[RawRiskItem] = Field(default_factory=list)
     opportunities: list[RawOpportunityItem] = Field(default_factory=list)
+    page_headings: list[RawPageHeading] = Field(default_factory=list)
     terms: list[RawTerm] = Field(default_factory=list)
     revision_history: list[RawRevisionHistoryEntry] = Field(default_factory=list)
 
@@ -270,6 +298,10 @@ def to_sop_extraction(
         page_types={pt.page_number: pt.page_type for pt in g.page_types},
     )
 
+    page_headings = [
+        PageHeading(text=h.text, source=sr(h.page_number)) for h in g.page_headings
+    ]
+
     return SopExtraction(
         document=Document(code=g.document.code, title=g.document.title),
         document_version=DocumentVersion(
@@ -288,6 +320,7 @@ def to_sop_extraction(
         customer_requirements=customer_requirements,
         risks=risks,
         opportunities=opportunities,
+        page_headings=page_headings,
         terms=terms,
         revision_history=revision_history,
         metadata=metadata,

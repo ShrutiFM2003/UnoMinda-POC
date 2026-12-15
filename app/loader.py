@@ -162,6 +162,15 @@ def load_extraction(session: Session, extraction: SopExtraction) -> m.DocumentVe
             )
         )
 
+    for h in extraction.page_headings:
+        session.add(
+            m.PageHeading(
+                document_version_id=version.id,
+                text=h.text,
+                page_number=h.source.page_number,
+            )
+        )
+
     # Revision history is document-level (the log spans every revision of
     # the SOP and its forms), so each ingestion replaces the whole log with
     # whatever the latest revision's history sheet shows.

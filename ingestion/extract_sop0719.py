@@ -21,6 +21,7 @@ from app.schema import (
     DocumentReference,
     DocumentVersion,
     ExtractionMetadata,
+    PageHeading,
     RevisionHistoryEntry,
     RiskItem,
     SideNote,
@@ -213,18 +214,6 @@ side_notes = [
 ]
 
 workflow_steps = [s for s in workflow_steps if s is not None] + [
-    WorkflowStep(
-        step_type=StepType.connector, connector_label="A", label="A",
-        display_order=9, source=sr(1),
-    ),
-    WorkflowStep(
-        step_type=StepType.connector, connector_label="B", label="B",
-        display_order=10, source=sr(1),
-    ),
-    WorkflowStep(
-        step_type=StepType.connector, connector_label="A", label="A",
-        display_order=11, source=sr(2),
-    ),
     WorkflowStep(
         step_number=9, step_type=StepType.activity,
         label="Receiving of the samples with Test Requisition",
@@ -520,6 +509,20 @@ risks = [
     ),
 ]
 
+page_headings = [
+    PageHeading(
+        text="CUSTOMER SPECIFIC REQUIREMENTS (Reviewed once in 6 months). "
+        "Additional CSR as raised shall be adopted by process owner at appropriated stages.",
+        source=sr(3),
+    ),
+    PageHeading(text="RISK MATRIX:", source=sr(4)),
+    PageHeading(text="OPPORTUNITY MATRIX:", source=sr(4)),
+    PageHeading(text="RISK AND OPPORTUNITY ASSESSMENT (Reviewed once in 12 months)", source=sr(4)),
+    PageHeading(text="PERFORMANCE INDICATORS: Ref. MIS SQPCDM (6M wise).", source=sr(4)),
+    PageHeading(text="Abbreviations and Terminologies", source=sr(5)),
+    PageHeading(text="Revision History", source=sr(6)),
+]
+
 terms_data = [
     ("DVP", "Design Validation plan"),
     ("D, C, B, A-Product", (
@@ -595,6 +598,7 @@ extraction = SopExtraction(
     customer_requirements=customer_requirements,
     risks=risks,
     opportunities=[],
+    page_headings=page_headings,
     terms=terms,
     revision_history=revision_history,
     metadata=metadata,

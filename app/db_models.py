@@ -69,6 +69,9 @@ class DocumentVersion(Base):
     terms: Mapped[list["Term"]] = relationship(
         back_populates="document_version", cascade="all, delete-orphan"
     )
+    page_headings: Mapped[list["PageHeading"]] = relationship(
+        back_populates="document_version", cascade="all, delete-orphan"
+    )
     chunks: Mapped[list["DocumentChunk"]] = relationship(
         back_populates="document_version", cascade="all, delete-orphan"
     )
@@ -260,6 +263,21 @@ class Term(Base):
     page_number: Mapped[int] = mapped_column()
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="terms")
+
+
+class PageHeading(Base):
+    """A standalone heading/title printed on a page, applying to a whole
+    table or section (not a per-row record) — e.g. 'RISK AND OPPORTUNITY
+    ASSESSMENT (Reviewed once in 12 months)'."""
+
+    __tablename__ = "page_headings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
+    text: Mapped[str] = mapped_column(String)
+    page_number: Mapped[int] = mapped_column()
+
+    document_version: Mapped["DocumentVersion"] = relationship(back_populates="page_headings")
 
 
 class RevisionHistoryEntry(Base):

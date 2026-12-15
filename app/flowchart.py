@@ -57,7 +57,11 @@ def build_mermaid(
 
     # Plain, uncolored shapes matching the standard flowchart legend:
     # oval/stadium for start/finish, rectangle for a process/action step,
-    # diamond for a decision, circle for a page-break connector.
+    # diamond for a decision. Page-break connectors are resolved through
+    # at extraction time and never stored, so there is no connector shape
+    # here — any non-numeric, non-Start/Finish key is an unnumbered
+    # side-branch box (e.g. a secondary NOT-OK column entry), rendered
+    # as a normal box using its own text.
     def node_def(key: str) -> str:
         node_id = _node_id(key)
         if key == "Start":
@@ -72,8 +76,7 @@ def build_mermaid(
             if step.step_type == "decision":
                 return f'{node_id}{{"{label}"}}'
             return f'{node_id}["{label}"]'
-        # a lettered page-break connector, e.g. "A" / "B"
-        return f'{node_id}(("{_label(key, 10)}"))'
+        return f'{node_id}["{_label(key)}"]'
 
     if step_numbers:
         wanted = {str(n) for n in step_numbers}

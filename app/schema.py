@@ -105,13 +105,21 @@ class SideNote(BaseModel):
 
 
 class WorkflowTransition(BaseModel):
-    """One outgoing path from a step. This is the source of truth for
-    sequence (Approach Note section 4.3 design rule: 'Transitions define
-    the flow'). There must be one record per outgoing path, including
-    every decision branch, loop-back, bypass, and connector pairing."""
+    """One outgoing path from a real node (never a page-break connector,
+    which is resolved through, not stored). This is the source of truth
+    for sequence (Approach Note section 4.3 design rule: 'Transitions
+    define the flow'). There must be one record per outgoing path,
+    including every decision branch, loop-back, bypass, and every hop of
+    a secondary (unnumbered) column chain, with any connector in between
+    already resolved through to the real node on the other side."""
 
-    from_step: int | str = Field(..., description="step_number, or connector_label if from a connector")
-    to_step: int | str = Field(..., description="step_number, or connector_label if to a connector")
+    from_step: int | str = Field(
+        ..., description="step_number, or an unnumbered side-branch box's own text — never a connector_label"
+    )
+    to_step: int | str = Field(
+        ...,
+        description='step_number, "Start"/"Finish", or an unnumbered side-branch box\'s own text — never a connector_label',
+    )
     condition: Optional[str] = Field(
         None, description='e.g. "OK", "NOT OK", "default", "if proto not applicable"'
     )
@@ -152,6 +160,19 @@ class OpportunityItem(BaseModel):
     issue: str
     opportunity: str
     control_reference: Optional[str] = None
+    source: SourceRegion
+
+
+class PageHeading(BaseModel):
+    """A standalone heading/title printed on a page that applies to a
+    whole table or section rather than one row within it — e.g. 'RISK AND
+    OPPORTUNITY ASSESSMENT (Reviewed once in 12 months)' above the risk
+    and opportunity tables. Captured verbatim and on its own (not attached
+    to any individual row) so wording like a stated review cadence, scope
+    or owner isn't silently dropped just because no single extracted row
+    carries it."""
+
+    text: str
     source: SourceRegion
 
 
@@ -201,6 +222,7 @@ class SopExtraction(BaseModel):
     customer_requirements: list[CustomerRequirement] = Field(default_factory=list)
     risks: list[RiskItem] = Field(default_factory=list)
     opportunities: list[OpportunityItem] = Field(default_factory=list)
+    page_headings: list[PageHeading] = Field(default_factory=list)
     terms: list[Term] = Field(default_factory=list)
     revision_history: list[RevisionHistoryEntry] = Field(default_factory=list)
     metadata: ExtractionMetadata
