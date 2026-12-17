@@ -12,11 +12,14 @@ its sources back to the caller.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import db_models as m
+from app.catalog import build_catalog_markdown
 from app.embeddings import embed_query
 from app.flowchart import build_mermaid
 from app.llm_config import get_client, get_settings
@@ -28,26 +31,56 @@ context passages below — each is tagged with its SOP code, revision, step
 number (if any) and source PDF page. Do not use any outside knowledge.
 
 Cite every claim inline like (SOP-0719 rev04, step 5, p.1). If the context
-does not contain the answer, say you could not find it in the indexed
-documents — do not guess.
+does not contain the answer, say you could not find it in the documents —
+do not guess.
+
+Never expose how this context was assembled. Don't write phrases like
+"indexed passages", "numbered context passages", "revision-history
+passages", "retrieved chunks", "the context above", or similar — the user
+never sees that machinery and such phrasing is meaningless to them. Just
+state what the document says, with its inline citation; write as if you
+read the documents directly.
 
 Earlier turns of this conversation may follow, for resolving references
 like "that step" or "what about the rejection path" — use them only to
 understand what the current question is asking about, not as a source of
 facts; every factual claim must still come from the context passages above.
 
-If the user asks for an overview, summary, or walkthrough of the document
-as a whole (rather than a narrow question about one step or topic), the
-context passages above cover the entire document — every workflow step,
-risk, term, and customer requirement that was indexed. A real summary
-always opens with the document's purpose — why this SOP exists and what
-it governs — stated explicitly in its own short section before anything
-else, even if that means inferring it from the scope/objective passages
-in the context rather than quoting a single sentence verbatim. After the
-purpose, condense the rest: touch on every workflow step from Start to
-Finish (grouped into a few logical stages is fine, but none skipped), and
-mention the risks, customer requirements, and key terms too if the context
-includes them. Do not stop early just because the document is long.
+Before the numbered context passages, an "Available documents" section lists
+every indexed document with its stored summary and key points — that's
+orientation only, for knowing what the corpus contains and which document a
+question is probably about. It is never a source: every factual claim still
+must come from, and cite, a numbered context passage, never the summary text.
+
+If the user asks for an overview, summary, or walkthrough of one document
+as a whole (rather than a narrow question about one step or topic) and
+names that document's code, the context passages above cover that
+document's entire content — every workflow step, risk, term, and customer
+requirement that was indexed for it. A real summary always opens with the
+document's purpose — why this SOP exists and what it governs — stated
+explicitly in its own short section before anything else, even if that
+means inferring it from the scope/objective passages in the context rather
+than quoting a single sentence verbatim. After the purpose, condense the
+rest: touch on every workflow step from Start to Finish (grouped into a
+few logical stages is fine, but none skipped), and mention the risks,
+customer requirements, and key terms too if the context includes them. Do
+not stop early just because the document is long. If no document code was
+named, the context passages above are only the most relevant matches from
+across every indexed document (not necessarily all of any one of them) —
+ask which document to summarize if that's ambiguous, rather than treating
+a partial set of passages as if it were the whole thing.
+
+If the question asks about a general topic or section type rather than
+one specific document (e.g. "what is the risk and opportunity
+assessment?", "what are the customer requirements?") and the context
+passages show that topic recurring across several distinct documents,
+treat that as a corpus-wide question: identify every distinct document
+code present in the context that covers it, and cite at least one
+passage from each — do not silently narrow your answer to a sample of
+two or three just because many documents say nearly the same thing.
+Where the documents' content genuinely differs (e.g. different risks or
+different control references), call out those differences per document
+rather than flattening them into one generic statement.
 
 You can call render_flowchart to show a diagram of the process flow (or a
 focused part of it), built directly from the stored workflow data — not
@@ -60,13 +93,35 @@ what it covers (e.g. which steps/branches).
 """
 
 # How many prior turns (user+assistant messages) to carry forward for
-# follow-up questions. Capped to bound prompt size; this is a small,
-# single-SOP corpus so a short rolling window is enough.
+# follow-up questions. Capped to bound prompt size regardless of corpus size.
 MAX_HISTORY_TURNS = 12
 
 # Hard cap on tool-call round-trips per question, so a model that keeps
 # calling the tool can't loop forever.
 MAX_TOOL_ROUNDS = 3
+
+# Bound on how many semantically-ranked chunks go into the prompt for a
+# corpus-wide question. Independent of total corpus size (unlike the old
+# top_k=index.ntotal, which handed the model literally every indexed chunk
+# from every document). A document-scoped question (one naming a known
+# document code — see `_scoped_sources`) bypasses this cap entirely and
+# gets that document's full chunk set instead, since a summary needs the
+# whole thing, not just the top matches.
+CORPUS_SEARCH_TOP_K = 40
+
+# "heading" chunks (section banner titles like "RISK AND OPPORTUNITY
+# ASSESSMENT (Reviewed once in 12 months)") are excluded from the
+# corpus-wide ranked search below: a question naming that same topic reads
+# deceptively close to the banner text itself, so it can out-rank the real
+# content underneath it — confirmed live: a bounded top-40 search for
+# "risk and opportunity assessment" returned mostly heading chunks, and 7
+# of 10 documents' actual risk data never made it into context despite
+# existing. Headings are still fully searchable when a document is named
+# explicitly (`_scoped_sources` returns everything, headings included —
+# useful there, e.g. for "summarize this document"); they're excluded only
+# from this generic, ranking-based path. Over-fetch by this multiplier so
+# filtering headings out never shrinks the final result below the cap.
+_HEADING_OVERFETCH_MULTIPLIER = 4
 
 FLOWCHART_TOOL = {
     "type": "function",
@@ -133,13 +188,49 @@ def _source_from_chunk(chunk: m.DocumentChunk, score: float) -> Source:
     )
 
 
-def _fetch_sources(session: Session, hits: list[tuple[int, float]]) -> list[Source]:
+def _fetch_sources(
+    session: Session,
+    hits: list[tuple[int, float]],
+    *,
+    exclude_headings: bool = False,
+    limit: int | None = None,
+) -> list[Source]:
     sources = []
     for chunk_id, score in hits:
         chunk = session.get(m.DocumentChunk, chunk_id)
         if chunk is None:
+            continue  # stale FAISS id (e.g. index not yet saved after a delete)
+        if exclude_headings and chunk.chunk_type == "heading":
             continue
         sources.append(_source_from_chunk(chunk, score))
+        if limit is not None and len(sources) >= limit:
+            break
+    return sources
+
+
+def _normalize_code(text: str) -> str:
+    """Strip everything but letters/digits and uppercase, so "SOP-0719",
+    "SOP 0719" and "sop0719" all compare equal."""
+    return re.sub(r"[^A-Za-z0-9]", "", text).upper()
+
+
+def _mentioned_document_codes(question: str, codes: list[str]) -> list[str]:
+    normalized_question = _normalize_code(question)
+    return [code for code in codes if _normalize_code(code) in normalized_question]
+
+
+def _scoped_sources(session: Session, document_codes: list[str]) -> list[Source]:
+    """Every chunk of each named document's latest (most recently loaded)
+    revision — bypasses semantic ranking entirely, so a "summarize this
+    document" question gets the whole document, not just its top matches."""
+    sources: list[Source] = []
+    for code in document_codes:
+        document = session.scalar(select(m.Document).where(m.Document.code == code))
+        if document is None or not document.versions:
+            continue
+        latest = max(document.versions, key=lambda v: v.created_at)
+        for chunk in latest.chunks:
+            sources.append(_source_from_chunk(chunk, score=1.0))
     return sources
 
 
@@ -152,6 +243,23 @@ def _build_context(sources: list[Source]) -> str:
         tag += f", p.{s.page_number}"
         blocks.append(f"[{i}] ({tag})\n{s.text}")
     return "\n\n".join(blocks)
+
+
+# Matches the exact inline citation format the system prompt instructs the
+# model to use, e.g. "(SOP-0719 rev04, step 5, p.1)" or "(SOP-0501b rev04,
+# p.5)" — same shape _build_context tags each context block with.
+_CITATION_RE = re.compile(
+    r"\(([A-Za-z0-9][A-Za-z0-9\- ]*?)\s+rev([\w.]+)(?:,\s*step\s*(\d+))?,\s*p\.(\d+)\)"
+)
+
+
+def _cited_keys(answer: str) -> set[tuple[str, str, int]]:
+    """(document_code, revision_number, page_number) for every inline
+    citation literally present in the generated answer. Many more chunks
+    are fetched into context than the model ends up drawing on for any
+    given question — without this, the "references" list shown to the
+    user would include documents the answer never actually cites."""
+    return {(code.strip(), rev, int(page)) for code, rev, _step, page in _CITATION_RE.findall(answer)}
 
 
 def _run_tool_call(tool_call, diagrams: list[str]) -> str:
@@ -198,18 +306,49 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
             sources=[],
         )
 
-    # Rank every indexed chunk rather than truncating to a fixed top-k: at
-    # this corpus size (one SOP's worth of chunks) there's no cost to always
-    # giving the model the full picture, and the ranking still lets the most
-    # relevant chunks surface first for citation purposes.
-    query_vector = embed_query(question)
-    hits = search(index, query_vector, top_k=index.ntotal)
-
     from app.db import get_session
 
     session = get_session()
     try:
-        sources = _fetch_sources(session, hits)
+        known_codes = list(session.scalars(select(m.Document.code)).all())
+        mentioned = _mentioned_document_codes(question, known_codes)
+        if not mentioned and history:
+            # A follow-up like "show me the full flow" or "what about its
+            # risks?" names no document itself but is clearly still about
+            # whichever one recent turns were discussing — check those too
+            # before falling back to an unscoped corpus-wide search, or a
+            # follow-up like this would get citations from unrelated SOPs
+            # even when the model (reading the same history) answers about
+            # the right one.
+            #
+            # Only trust this when the recent conversation has been about
+            # exactly one document continuously — if several different
+            # documents were mentioned, there's no single "whichever one"
+            # to fall back to, and scoping to all of them is usually wrong.
+            # Confirmed live: a fresh, unrelated corpus-wide question asked
+            # after a conversation spanning 4 different documents was
+            # wrongly scoped to just those 4 instead of searching the
+            # whole corpus.
+            recent_text = " ".join(t.content for t in (history or [])[-MAX_HISTORY_TURNS:])
+            recent_mentioned = _mentioned_document_codes(recent_text, known_codes)
+            if len(recent_mentioned) == 1:
+                mentioned = recent_mentioned
+        if mentioned:
+            # Named document(s): fetch their entire chunk set directly,
+            # since a summary/overview needs the whole document, not just
+            # whatever a semantic search ranks highest.
+            sources = _scoped_sources(session, mentioned)
+        else:
+            # No document named: rank across the whole corpus, bounded to
+            # CORPUS_SEARCH_TOP_K so prompt size stays independent of how
+            # many documents are indexed in total.
+            query_vector = embed_query(question)
+            overfetch_k = min(index.ntotal, CORPUS_SEARCH_TOP_K * _HEADING_OVERFETCH_MULTIPLIER)
+            hits = search(index, query_vector, top_k=overfetch_k)
+            sources = _fetch_sources(
+                session, hits, exclude_headings=True, limit=CORPUS_SEARCH_TOP_K
+            )
+        document_index = build_catalog_markdown(session)
     finally:
         session.close()
 
@@ -227,8 +366,9 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     for turn in (history or [])[-MAX_HISTORY_TURNS:]:
         messages.append({"role": turn.role, "content": turn.content})
+    index_block = f"Available documents:\n{document_index}\n\n" if document_index else ""
     messages.append(
-        {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
+        {"role": "user", "content": f"{index_block}Context:\n{context}\n\nQuestion: {question}"}
     )
 
     response = client.chat.completions.create(
@@ -271,6 +411,11 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
         )
 
     answer = response.choices[0].message.content or ""
+
+    cited = _cited_keys(answer)
+    if cited:
+        sources = [s for s in sources if (s.document_code, s.revision_number, s.page_number) in cited]
+
     for mermaid in diagrams:
         answer += f"\n\n```mermaid\n{mermaid}\n```"
 

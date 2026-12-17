@@ -252,20 +252,89 @@
   #sendBtn:hover:not(:disabled) { background: var(--accent-strong); }
   #sendBtn:active:not(:disabled) { transform: scale(0.94); }
   #sendBtn:disabled, #attachBtn:disabled { opacity: 0.5; cursor: default; }
+
+  /* --- Sidebar nav (chat vs. document library) --- */
+  #sidebarNav { display: flex; flex-direction: column; gap: 0.2rem; margin: 0.9rem 0 0.3rem; }
+  .nav-btn {
+    display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.65rem; border-radius: var(--radius-sm);
+    border: none; background: transparent; color: var(--side-text-muted); cursor: pointer; font-size: 0.85rem;
+    text-align: left; transition: background 0.12s, color 0.12s;
+  }
+  .nav-btn:hover { background: var(--side-hover); color: #fff; }
+  .nav-btn.active { background: var(--side-active); color: #fff; }
+
+  /* --- Document library view --- */
+  #libraryView { flex: 1; overflow-y: auto; padding: 1.4rem clamp(1rem, 6vw, 4rem); display: none; }
+  #libraryView.open { display: block; }
+  #libraryToolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; }
+  #librarySearch {
+    flex: 1; padding: 0.55rem 0.85rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    font-size: 0.88rem; font-family: inherit; outline: none; background: var(--surface);
+  }
+  #librarySearch:focus { border-color: var(--accent); }
+  #libraryRefreshBtn {
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: var(--radius-sm);
+    padding: 0.55rem 0.9rem; font-size: 0.85rem; cursor: pointer; transition: background 0.12s;
+  }
+  #libraryRefreshBtn:hover { background: var(--surface-alt); }
+  .doc-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
+    padding: 0.9rem 1.05rem; margin-bottom: 0.7rem;
+  }
+  .doc-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.8rem; }
+  .doc-card-title { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; }
+  .doc-card-sub { color: var(--text-muted); font-size: 0.82rem; margin-top: 0.15rem; }
+  .doc-card-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+  .doc-card-actions button {
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: var(--radius-sm);
+    padding: 0.35rem 0.7rem; font-size: 0.78rem; cursor: pointer; transition: background 0.12s;
+  }
+  .doc-card-actions button:hover { background: var(--surface-alt); }
+  .doc-card-actions button.danger { color: var(--danger); border-color: var(--danger); }
+  .doc-card-actions button.danger:hover { background: #fdecee; }
+  .doc-versions { margin-top: 0.6rem; display: flex; flex-direction: column; gap: 0.35rem; }
+  .doc-version-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+    font-size: 0.83rem; padding: 0.4rem 0.6rem; background: var(--surface-alt); border-radius: var(--radius-sm);
+  }
+  .status-pill {
+    font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+    padding: 0.15rem 0.5rem; border-radius: 999px;
+  }
+  .status-pill.completed { background: #e6f6ec; color: #1a7a3e; }
+  .status-pill.pending, .status-pill.processing { background: var(--warning-bg); color: var(--warning-text); }
+  .status-pill.failed { background: #fdecee; color: var(--danger-strong); }
+  .library-empty { color: var(--text-muted); font-size: 0.9rem; text-align: center; padding: 3rem 1rem; }
+  .doc-version-details {
+    display: none; margin: 0.4rem 0 0.2rem; padding: 0.75rem 0.85rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 0.82rem; line-height: 1.5;
+  }
+  .doc-version-details.open { display: block; }
+  .doc-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.6rem; }
+  .doc-meta-label { color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  .doc-meta-value { font-size: 0.85rem; }
+  .doc-summary { margin: 0.5rem 0; }
+  .doc-keypoints { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+  .doc-keypoints li { margin-bottom: 0.2rem; }
 </style>
 </head>
 <body>
   <div id="sidebar">
     <div id="sidebarBrand"><span class="mark">SA</span> SOP Assistant</div>
     <button id="newChatBtn">+ New chat</button>
+    <div id="sidebarNav">
+      <button class="nav-btn active" id="navChatBtn">💬 Chat</button>
+      <button class="nav-btn" id="navLibraryBtn">📁 Document Library</button>
+    </div>
     <h2>History</h2>
     <div id="sessionList"></div>
   </div>
 
   <div id="main">
     <header>
-      <div class="brand-title">SOP Assistant</div>
-      <div class="brand-subtitle">Upload an SOP to read its flowchart structure</div>
+      <div class="brand-title" id="headerTitle">SOP Assistant</div>
+      <div class="brand-subtitle" id="headerSubtitle">Upload an SOP to read its flowchart structure</div>
     </header>
     <div id="chat"></div>
     <div id="inputbar">
@@ -273,6 +342,13 @@
       <button id="attachBtn" title="Attach an SOP PDF">📎</button>
       <input id="textInput" type="text" placeholder="Ask a question about the uploaded SOP...">
       <button id="sendBtn">➤</button>
+    </div>
+    <div id="libraryView">
+      <div id="libraryToolbar">
+        <input id="librarySearch" type="text" placeholder="Search by document code or title...">
+        <button id="libraryRefreshBtn">↻ Refresh</button>
+      </div>
+      <div id="libraryList"></div>
     </div>
   </div>
 
@@ -528,6 +604,21 @@ function escapeHtml(s) {
 attachBtn.addEventListener('click', () => fileInput.click());
 newChatBtn.addEventListener('click', newSession);
 
+/** Upload processes in the background (app.ingestion_worker) — the upload
+    response is just a job id. Poll /api/jobs/{id} until it leaves
+    pending/processing, so the UI reflects actual extraction progress
+    instead of assuming the response means it's done. */
+async function pollJob(jobId, onTick) {
+  while (true) {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    if (onTick) onTick(data);
+    if (data.status === 'completed' || data.status === 'failed') return data;
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files[0];
   fileInput.value = '';
@@ -546,15 +637,23 @@ fileInput.addEventListener('change', async () => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
 
+    const job = await pollJob(data.job_id, job => {
+      if (job.status === 'processing') {
+        updateMessage(entry, bubble, 'Still reading the document... (vision extraction can take a minute)');
+      }
+    });
+    if (job.status === 'failed') throw new Error(job.error || 'Extraction failed');
+
+    const result = job.result;
     const s = getActive();
-    s.lastDocument = data;
-    if (s.title === 'New chat') s.title = `${data.document.code} — ${data.document.title}`;
+    s.lastDocument = result;
+    if (s.title === 'New chat') s.title = `${result.document.code} — ${result.document.title}`;
 
     bubble.classList.remove('pending');
 
-    let html = `<b>${escapeHtml(data.document.code)}</b> — ${escapeHtml(data.document.title)} (Rev ${escapeHtml(data.revision)})`;
+    let html = `<b>${escapeHtml(result.document.code)}</b> — ${escapeHtml(result.document.title)} (Rev ${escapeHtml(result.revision)})`;
     html += `<div class="summary-card">`;
-    html += `<div class="stat">${data.step_count} workflow steps · ${data.transition_count} transitions · ${data.chunk_count} chunks indexed for search</div>`;
+    html += `<div class="stat">${result.step_count} workflow steps · ${result.transition_count} transitions · ${result.chunk_count} chunks indexed for search</div>`;
     html += `</div>`;
     html += `<div>You can now ask questions about this document below.</div>`;
 
@@ -636,6 +735,15 @@ const pdfModalClose = document.getElementById('pdfModalClose');
 
 function openPdfModal(code, rev, page) {
   pdfModalTitle.textContent = `${code} rev${rev}`;
+  // Clear src first: if the modal is already open on the same document and
+  // only the #page fragment changes (e.g. clicking a different citation
+  // from the same SOP without closing the modal first), some browsers'
+  // built-in PDF viewers treat that as a same-document fragment jump
+  // rather than a fresh load, and never re-parse the #page= target —
+  // confirmed live: a second citation into the same PDF stayed on the
+  // first page. Forcing src to '' first guarantees every call is a full,
+  // fresh load that honors the requested page.
+  pdfModalFrame.src = '';
   pdfModalFrame.src = `/api/documents/${encodeURIComponent(code)}/${encodeURIComponent(rev)}/pdf#page=${page}`;
   pdfModal.classList.add('open');
 }
@@ -674,6 +782,199 @@ chatEl.addEventListener('click', e => {
   const link = e.target.closest('.src-link');
   if (!link) return;
   openPdfModal(link.dataset.code, link.dataset.rev, link.dataset.page);
+});
+
+// --- Document library view ---
+const navChatBtn = document.getElementById('navChatBtn');
+const navLibraryBtn = document.getElementById('navLibraryBtn');
+const libraryView = document.getElementById('libraryView');
+const libraryList = document.getElementById('libraryList');
+const librarySearch = document.getElementById('librarySearch');
+const libraryRefreshBtn = document.getElementById('libraryRefreshBtn');
+const inputbarEl = document.getElementById('inputbar');
+const headerTitle = document.getElementById('headerTitle');
+const headerSubtitle = document.getElementById('headerSubtitle');
+
+let libraryData = { documents: [], jobs: [] };
+let libraryPollHandle = null;
+
+function showChatView() {
+  navChatBtn.classList.add('active');
+  navLibraryBtn.classList.remove('active');
+  libraryView.classList.remove('open');
+  chatEl.style.display = '';
+  inputbarEl.style.display = '';
+  headerTitle.textContent = 'SOP Assistant';
+  headerSubtitle.textContent = 'Upload an SOP to read its flowchart structure';
+  stopLibraryPolling();
+}
+
+function showLibraryView() {
+  navLibraryBtn.classList.add('active');
+  navChatBtn.classList.remove('active');
+  libraryView.classList.add('open');
+  chatEl.style.display = 'none';
+  inputbarEl.style.display = 'none';
+  headerTitle.textContent = 'Document Library';
+  headerSubtitle.textContent = 'Every ingested SOP, across all chats';
+  refreshLibrary();
+  startLibraryPolling();
+}
+
+navChatBtn.addEventListener('click', showChatView);
+navLibraryBtn.addEventListener('click', showLibraryView);
+libraryRefreshBtn.addEventListener('click', refreshLibrary);
+librarySearch.addEventListener('input', renderLibrary);
+
+async function refreshLibrary() {
+  try {
+    const res = await fetch('/api/documents');
+    libraryData = await res.json();
+  } catch (err) {
+    libraryList.innerHTML = `<div class="library-empty">Failed to load documents: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  renderLibrary();
+}
+
+/** Fixed-interval polling while any job is pending/processing — fine at
+    this corpus/upload scale, avoids tracking a timer per in-flight job. */
+function startLibraryPolling() {
+  stopLibraryPolling();
+  libraryPollHandle = setInterval(() => {
+    const active = (libraryData.jobs || []).some(j => j.status === 'pending' || j.status === 'processing');
+    if (active) refreshLibrary();
+  }, 4000);
+}
+function stopLibraryPolling() {
+  if (libraryPollHandle) { clearInterval(libraryPollHandle); libraryPollHandle = null; }
+}
+
+function slugify(text) {
+  return String(text).replace(/[^A-Za-z0-9]/g, '_');
+}
+
+function renderLibrary() {
+  const query = librarySearch.value.trim().toLowerCase();
+  const docs = (libraryData.documents || []).filter(d =>
+    !query || d.code.toLowerCase().includes(query) || d.title.toLowerCase().includes(query)
+  );
+  const jobs = libraryData.jobs || [];
+
+  if (!docs.length && !jobs.length) {
+    libraryList.innerHTML = '<div class="library-empty">No documents ingested yet. Upload one from the chat view, or bulk-load a folder via <code>ingestion/bulk_ingest.py</code>.</div>';
+    return;
+  }
+
+  let html = '';
+
+  jobs.forEach(j => {
+    html += `<div class="doc-card">
+      <div class="doc-card-head">
+        <div>
+          <div class="doc-card-title">${escapeHtml(j.filename)}</div>
+          <div class="doc-card-sub">${j.error ? escapeHtml(j.error) : 'Queued for extraction...'}</div>
+        </div>
+        <span class="status-pill ${j.status}">${j.status}</span>
+      </div>
+    </div>`;
+  });
+
+  docs.forEach(d => {
+    const versionsHtml = d.versions.map(v => {
+      const detailsId = `vdetails-${slugify(d.code)}-${slugify(v.revision_number)}`;
+      const metaRows = [
+        ['Process Name', d.title],
+        ['Document Ref', d.code],
+        ['Rev No / Date', `${v.revision_number} / ${v.revision_date || '—'}`],
+        ['Process Owner', v.process_owner],
+        ['IATF Clauses', (v.iatf_clauses || []).join(', ')],
+      ].filter(([, val]) => val);
+      const metaHtml = metaRows.map(([label, val]) => `
+        <div><div class="doc-meta-label">${escapeHtml(label)}</div><div class="doc-meta-value">${escapeHtml(val)}</div></div>
+      `).join('');
+      const purposeHtml = v.purpose ? `<div class="doc-summary"><strong>Purpose:</strong> ${escapeHtml(v.purpose)}</div>` : '';
+      const scopeHtml = v.scope ? `<div class="doc-summary"><strong>Scope:</strong> ${escapeHtml(v.scope)}</div>` : '';
+      const summaryHtml = v.summary ? `<div class="doc-summary"><strong>Summary:</strong> ${escapeHtml(v.summary)}</div>` : '';
+      const keyPointsHtml = (v.key_points && v.key_points.length)
+        ? `<div class="doc-meta-label" style="margin-top:0.4rem">Key points</div><ul class="doc-keypoints">${v.key_points.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>`
+        : '';
+      const hasDetails = metaRows.length || purposeHtml || scopeHtml || summaryHtml || keyPointsHtml;
+      const detailsBody = hasDetails
+        ? `<div class="doc-meta-grid">${metaHtml}</div>${purposeHtml}${scopeHtml}${summaryHtml}${keyPointsHtml}`
+        : '<div style="color:var(--text-muted)">No metadata extracted for this revision yet — try Reprocess.</div>';
+
+      return `
+      <div class="doc-version-row">
+        <span>Rev ${escapeHtml(v.revision_number)} · ${v.chunk_count} chunks · ${new Date(v.created_at).toLocaleString()}</span>
+        <span style="display:flex;align-items:center;gap:0.5rem">
+          <span class="status-pill ${v.status}">${v.status}</span>
+          <button data-action="details" data-target="${detailsId}">Details</button>
+          <button data-action="view" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">View PDF</button>
+          <button data-action="reprocess" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">Reprocess</button>
+        </span>
+      </div>
+      <div class="doc-version-details" id="${detailsId}">${detailsBody}</div>`;
+    }).join('');
+
+    html += `<div class="doc-card">
+      <div class="doc-card-head">
+        <div>
+          <div class="doc-card-title">${escapeHtml(d.code)} — ${escapeHtml(d.title)}</div>
+          <div class="doc-card-sub">${d.versions.length} revision${d.versions.length === 1 ? '' : 's'} indexed</div>
+        </div>
+        <div class="doc-card-actions">
+          <button class="danger" data-action="delete" data-code="${escapeHtml(d.code)}">Delete</button>
+        </div>
+      </div>
+      <div class="doc-versions">${versionsHtml}</div>
+    </div>`;
+  });
+
+  libraryList.innerHTML = html;
+}
+
+libraryList.addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const { action, code, rev, target } = btn.dataset;
+
+  if (action === 'details') {
+    document.getElementById(target)?.classList.toggle('open');
+  } else if (action === 'view') {
+    openPdfModal(code, rev, 1);
+  } else if (action === 'delete') {
+    const doc = (libraryData.documents || []).find(d => d.code === code);
+    const count = doc ? doc.versions.length : 0;
+    confirmAction(
+      `Delete "${code}" and all ${count} revision(s)? This removes its PDF, stored data, and search index entries.`,
+      async () => {
+        try {
+          const res = await fetch(`/api/documents/${encodeURIComponent(code)}`, { method: 'DELETE' });
+          if (!res.ok) { const data = await res.json(); throw new Error(data.detail || res.statusText); }
+          refreshLibrary();
+        } catch (err) {
+          alert('Delete failed: ' + err.message);
+        }
+      }
+    );
+  } else if (action === 'reprocess') {
+    btn.disabled = true;
+    btn.textContent = 'Reprocessing...';
+    try {
+      const res = await fetch(
+        `/api/documents/${encodeURIComponent(code)}/${encodeURIComponent(rev)}/reprocess`,
+        { method: 'POST' }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || res.statusText);
+      await pollJob(data.job_id);
+    } catch (err) {
+      alert('Reprocess failed: ' + err.message);
+    } finally {
+      refreshLibrary();
+    }
+  }
 });
 
 // --- init ---

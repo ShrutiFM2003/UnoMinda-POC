@@ -171,6 +171,16 @@ class RawDocumentVersion(BaseModel):
     scope: Optional[str] = None
     process_owner: Optional[str] = None
     iatf_clauses: list[str] = Field(default_factory=list)
+    summary: Optional[str] = Field(
+        None,
+        description="A 2-4 sentence plain-English summary of what this whole document covers "
+        "end to end — written for someone deciding whether to open it, not copied from Purpose.",
+    )
+    key_points: list[str] = Field(
+        default_factory=list,
+        description="5-10 short bullet points: the overall process in brief, major stages, "
+        "standout risks, and any critical customer requirements — not every workflow step.",
+    )
 
 
 class RawPageType(BaseModel):
@@ -311,6 +321,8 @@ def to_sop_extraction(
             scope=g.document_version.scope,
             process_owner=g.document_version.process_owner,
             iatf_clauses=g.document_version.iatf_clauses,
+            summary=g.document_version.summary,
+            key_points=g.document_version.key_points,
             source_file=source_pdf,
         ),
         workflow_steps=workflow_steps,

@@ -8,6 +8,8 @@ records, so ingestion can be re-run safely (e.g. after a page is re-extracted).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,16 @@ from app import db_models as m
 from app.schema import SopExtraction
 
 
-def load_extraction(session: Session, extraction: SopExtraction) -> m.DocumentVersion:
+@dataclass
+class LoadResult:
+    version: m.DocumentVersion
+    # Chunk ids that belonged to a revision just replaced by this load (empty
+    # on a first-time load). The indexer must remove these from FAISS before
+    # adding the new version's chunks, or they'd linger as dangling ids.
+    removed_chunk_ids: list[int]
+
+
+def load_extraction(session: Session, extraction: SopExtraction) -> LoadResult:
     document = session.scalar(
         select(m.Document).where(m.Document.code == extraction.document.code)
     )
@@ -32,7 +43,9 @@ def load_extraction(session: Session, extraction: SopExtraction) -> m.DocumentVe
             m.DocumentVersion.revision_number == extraction.document_version.revision_number,
         )
     )
+    removed_chunk_ids: list[int] = []
     if existing_version is not None:
+        removed_chunk_ids = [c.id for c in existing_version.chunks]
         session.delete(existing_version)
         session.flush()
 
@@ -44,6 +57,8 @@ def load_extraction(session: Session, extraction: SopExtraction) -> m.DocumentVe
         scope=extraction.document_version.scope,
         process_owner=extraction.document_version.process_owner,
         iatf_clauses=extraction.document_version.iatf_clauses,
+        summary=extraction.document_version.summary,
+        key_points=extraction.document_version.key_points,
         source_file=extraction.document_version.source_file,
     )
     session.add(version)
@@ -192,4 +207,4 @@ def load_extraction(session: Session, extraction: SopExtraction) -> m.DocumentVe
         )
 
     session.commit()
-    return version
+    return LoadResult(version=version, removed_chunk_ids=removed_chunk_ids)

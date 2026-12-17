@@ -26,15 +26,35 @@ def _normalized(vectors: np.ndarray) -> np.ndarray:
 
 
 def build_index(ids: list[int], vectors: list[list[float]]) -> faiss.IndexIDMap:
+    """Build a brand-new index from a full vector list. Only for bootstrapping
+    (no index file exists yet) or an explicit maintenance rebuild — normal
+    ingestion should use `add_vectors` so it never re-embeds or re-adds
+    vectors that are already indexed."""
     if not ids:
         raise ValueError("Cannot build a FAISS index with zero vectors")
 
     dim = len(vectors[0])  # derived from the embedding model's actual output, not hardcoded
     base = faiss.IndexFlatIP(dim)  # cosine similarity via normalized inner product
     index = faiss.IndexIDMap(base)
+    add_vectors(index, ids, vectors)
+    return index
+
+
+def add_vectors(index: faiss.IndexIDMap, ids: list[int], vectors: list[list[float]]) -> None:
+    """Add just these (already-embedded) vectors to an existing index,
+    in place — the incremental counterpart to `build_index`."""
+    if not ids:
+        return
     matrix = _normalized(np.array(vectors, dtype="float32"))
     index.add_with_ids(matrix, np.array(ids, dtype="int64"))
-    return index
+
+
+def remove_vectors(index: faiss.IndexIDMap, ids: list[int]) -> None:
+    """Remove vectors by id, in place — used when a document version is
+    replaced or deleted, so stale ids never linger in the index."""
+    if not ids:
+        return
+    index.remove_ids(np.array(ids, dtype="int64"))
 
 
 def save_index(index: faiss.IndexIDMap) -> None:

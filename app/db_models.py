@@ -45,8 +45,10 @@ class DocumentVersion(Base):
     revision_date: Mapped[str] = mapped_column(String(20))
     purpose: Mapped[str | None] = mapped_column(String, nullable=True)
     scope: Mapped[str | None] = mapped_column(String, nullable=True)
-    process_owner: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    process_owner: Mapped[str | None] = mapped_column(String, nullable=True)
     iatf_clauses: Mapped[list] = mapped_column(JSON, default=list)
+    summary: Mapped[str | None] = mapped_column(String, nullable=True)
+    key_points: Mapped[list] = mapped_column(JSON, default=list)
     source_file: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(default=_utcnow)
 
@@ -107,7 +109,7 @@ class WorkflowStep(Base):
     step_type: Mapped[str] = mapped_column(String(20))
     label: Mapped[str] = mapped_column(String)
     connector_label: Mapped[str | None] = mapped_column(String(5), nullable=True)
-    responsibility: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    responsibility: Mapped[str | None] = mapped_column(String, nullable=True)
     methods_criteria: Mapped[str | None] = mapped_column(String, nullable=True)
     display_order: Mapped[int] = mapped_column()
     page_number: Mapped[int] = mapped_column()
@@ -192,7 +194,7 @@ class WorkflowTransition(Base):
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id"))
     from_step: Mapped[str] = mapped_column(String(255))
     to_step: Mapped[str] = mapped_column(String(255))
-    condition: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    condition: Mapped[str | None] = mapped_column(String, nullable=True)
     page_number: Mapped[int] = mapped_column()
 
     workflow: Mapped["Workflow"] = relationship(back_populates="transitions")
@@ -205,9 +207,9 @@ class DocumentReference(Base):
     document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
     form_code: Mapped[str] = mapped_column(String(50))
     name: Mapped[str] = mapped_column(String(255))
-    retention_period: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    responsibility: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    indexing_method: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    retention_period: Mapped[str | None] = mapped_column(String, nullable=True)
+    responsibility: Mapped[str | None] = mapped_column(String, nullable=True)
+    indexing_method: Mapped[str | None] = mapped_column(String, nullable=True)
     page_number: Mapped[int] = mapped_column()
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="document_references")
@@ -234,7 +236,7 @@ class RiskItem(Base):
     document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
     issue: Mapped[str] = mapped_column(String)
     risk: Mapped[str] = mapped_column(String)
-    control_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    control_reference: Mapped[str | None] = mapped_column(String, nullable=True)
     page_number: Mapped[int] = mapped_column()
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="risks")
@@ -247,7 +249,7 @@ class OpportunityItem(Base):
     document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
     issue: Mapped[str] = mapped_column(String)
     opportunity: Mapped[str] = mapped_column(String)
-    control_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    control_reference: Mapped[str | None] = mapped_column(String, nullable=True)
     page_number: Mapped[int] = mapped_column()
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="opportunities")
@@ -310,9 +312,44 @@ class DocumentChunk(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
+    # See app.chunking.Chunk for the full set of values. One of them,
+    # "revision_history", is document-control metadata (who changed this
+    # document and when) rather than process content — kept here in the
+    # same table/column since it's chunked and embedded the same way, but
+    # worth remembering if retrieval is ever tuned per chunk_type.
     chunk_type: Mapped[str] = mapped_column(String(30))
     ref_step_number: Mapped[int | None] = mapped_column(nullable=True)
     page_number: Mapped[int] = mapped_column()
     text: Mapped[str] = mapped_column(String)
+    # The embedding vector for `text`, computed once at ingestion time and
+    # never recomputed — lets the FAISS index be rebuilt from Postgres with
+    # zero embedding-API calls (see ingestion/rebuild_index.py).
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="chunks")
+
+
+class IngestionJob(Base):
+    """One upload's background-processing status. Separate from
+    `DocumentVersion` because extraction can fail before a document code or
+    revision is even known (e.g. the PDF isn't a readable SOP at all) — this
+    table is the thing the UI polls, regardless of how far processing got."""
+
+    __tablename__ = "ingestion_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|processing|completed|failed
+    error_message: Mapped[str | None] = mapped_column(String, nullable=True)
+    # ON DELETE SET NULL: deleting a document (DELETE /api/documents/{code})
+    # cascades to its DocumentVersion rows at the ORM level — without this,
+    # the DB's FK constraint blocks that delete outright the moment any job
+    # still points at the version being removed (confirmed live: deleting a
+    # document whose upload job had completed raised ForeignKeyViolation).
+    document_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("document_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(default=_utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    document_version: Mapped["DocumentVersion | None"] = relationship()

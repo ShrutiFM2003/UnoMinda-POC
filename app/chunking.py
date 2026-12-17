@@ -16,7 +16,17 @@ from app.schema import SopExtraction, StepType, WorkflowTransition
 
 @dataclass
 class Chunk:
-    chunk_type: str  # "step" | "risk" | "term" | "customer_requirement"
+    # Content types describe the SOP's own process (what it says) —
+    # "step" | "risk" | "opportunity" | "term" | "customer_requirement" |
+    # "side_note" | "document_reference". "revision_history" is different in
+    # kind, not just another entry in that list: it's document-control
+    # metadata — who changed this document and when — not part of what the
+    # process itself says to do. It's chunked and embedded the same way so
+    # it's still searchable, but keep that distinction in mind if retrieval
+    # is ever tuned per chunk_type (e.g. excluding it from a content-only
+    # ranking), since it answers a different kind of question
+    # ("what changed in rev 03") than every other type here.
+    chunk_type: str
     text: str
     page_number: int
     ref_step_number: int | None = None
@@ -130,11 +140,40 @@ def build_chunks(extraction: SopExtraction) -> list[Chunk]:
     for h in extraction.page_headings:
         chunks.append(Chunk(chunk_type="heading", text=h.text, page_number=h.source.page_number))
 
+    for n in extraction.side_notes:
+        chunks.append(
+            Chunk(
+                chunk_type="side_note",
+                text=n.text,
+                page_number=n.source.page_number,
+                ref_step_number=n.nearest_step_number,
+            )
+        )
+
+    for d in extraction.document_references:
+        text = f"{d.form_code} — {d.name}"
+        details = []
+        if d.retention_period:
+            details.append(f"Retention period: {d.retention_period}")
+        if d.responsibility:
+            details.append(f"Responsibility: {d.responsibility}")
+        if d.indexing_method:
+            details.append(f"Indexing method: {d.indexing_method}")
+        if details:
+            text += "\n" + "\n".join(details)
+        chunks.append(Chunk(chunk_type="document_reference", text=text, page_number=d.source.page_number))
+
     for r in extraction.risks:
         text = f"Issue: {r.issue}\nRisk: {r.risk}"
         if r.control_reference:
             text += f"\nControl reference: {r.control_reference}"
         chunks.append(Chunk(chunk_type="risk", text=text, page_number=r.source.page_number))
+
+    for o in extraction.opportunities:
+        text = f"Issue: {o.issue}\nOpportunity: {o.opportunity}"
+        if o.control_reference:
+            text += f"\nControl reference: {o.control_reference}"
+        chunks.append(Chunk(chunk_type="opportunity", text=text, page_number=o.source.page_number))
 
     for t in extraction.terms:
         if not t.expansion:
@@ -156,5 +195,14 @@ def build_chunks(extraction: SopExtraction) -> list[Chunk]:
                 ref_step_number=c.linked_step_number,
             )
         )
+
+    # Document-control metadata (see the Chunk.chunk_type note above), not
+    # process content — but still chunked/embedded the same way so it's
+    # searchable for "what changed in rev X" style questions.
+    for h in extraction.revision_history:
+        text = f"Revision {h.revision_no} ({h.date}), {h.doc_no} — {h.doc_title}"
+        if h.amendment_detail:
+            text += f": {h.amendment_detail}"
+        chunks.append(Chunk(chunk_type="revision_history", text=text, page_number=h.source.page_number))
 
     return chunks

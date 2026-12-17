@@ -49,10 +49,21 @@ def get_settings() -> AzureSettings:
     )
 
 
+
+# Without a timeout, a hung Azure call blocks forever: for the ingestion
+# worker (app.ingestion_worker) that means a stuck thread permanently
+# occupies one of its few concurrency slots and the job sits in
+# "processing" forever with no visible error. Vision extraction over
+# several page images is the slowest call this app makes, so the bound
+# has to be generous — set from the slow end, not the typical case.
+_REQUEST_TIMEOUT_SECONDS = 300
+
+
 def get_client() -> AzureOpenAI:
     settings = get_settings()
     return AzureOpenAI(
         api_key=settings.api_key,
         azure_endpoint=settings.endpoint,
         api_version=settings.api_version,
+        timeout=_REQUEST_TIMEOUT_SECONDS,
     )

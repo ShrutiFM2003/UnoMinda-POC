@@ -57,6 +57,18 @@ class DocumentVersion(BaseModel):
     scope: Optional[str] = None
     process_owner: Optional[str] = None
     iatf_clauses: list[str] = Field(default_factory=list)
+    summary: Optional[str] = Field(
+        None,
+        description="A 2-4 sentence plain-English summary of what this whole document covers "
+        "end to end (not copied from the Purpose field) — written for someone deciding whether "
+        "to open it, not for someone already reading it.",
+    )
+    key_points: list[str] = Field(
+        default_factory=list,
+        description="5-10 short bullet points capturing the document's most important facts at "
+        "a glance: the overall process in brief, major stages, standout risks, and any critical "
+        "customer requirements — not a restatement of every workflow step.",
+    )
     source_file: str = Field(..., description="Original PDF filename")
 
 

@@ -21,6 +21,14 @@ from app.llm_config import get_client, get_settings
 from app.schema import SopExtraction
 
 _RENDER_DPI = 200
+# A true-A3 page rendered at the same DPI as A4 has ~2x the pixel area —
+# confirmed live: three 10-page A3-format SOPs each sent ~5-6MB of base64
+# image data in one vision call and ran 10-15+ min (some timing out) versus
+# a few minutes for a similarly-sized A4 document. Cap the long edge so an
+# oversized page gets a lower DPI instead of ballooning the payload; a
+# normal A4/letter page stays at the full _RENDER_DPI (its long edge is
+# already under this cap, so min() leaves it unchanged).
+_MAX_LONG_EDGE_PX = 2400
 
 EXTRACTION_PROMPT = """\
 You are reading one revision of a controlled SOP (Standard Operating
@@ -35,6 +43,18 @@ revision number/date, purpose, scope, process owner, IATF clause
 numbers); which page is a flow page vs. a reference/forms table, risk
 matrix, glossary, SLA matrix, or revision history; and extract each
 accordingly.
+
+After reading every page, also write two document-level fields that
+don't come from any single page: a `summary` — 2-4 plain-English
+sentences describing what the whole document covers end to end (the
+process it governs, from start to finish, and what kind of document it
+is), written for someone deciding whether to open it, not a copy of the
+printed Purpose field — and `key_points` — 5-10 short bullet points
+giving the most important facts at a glance: the overall process in
+brief, its major stages, any standout risks, and any critical customer
+requirements. Base both only on what you actually read on the pages;
+key_points is a highlights list, not a restatement of every workflow
+step.
 
 For flow pages specifically:
 - Walk the flow column top to bottom, left page to right page. Each
@@ -137,6 +157,8 @@ Rules:
   years") rather than picking one.
 - Step numbers must be read from the printed step-number column, not
   inferred from reading order.
+
+  
 """
 
 
@@ -148,7 +170,10 @@ def _render_pages(pdf_path: Path) -> tuple[list[dict], int]:
         page_count = doc.page_count
         content: list[dict] = []
         for i in range(page_count):
-            pixmap = doc[i].get_pixmap(dpi=_RENDER_DPI)
+            page = doc[i]
+            long_edge_in = max(page.rect.width, page.rect.height) / 72
+            dpi = min(_RENDER_DPI, round(_MAX_LONG_EDGE_PX / long_edge_in))
+            pixmap = page.get_pixmap(dpi=dpi)
             b64 = base64.b64encode(pixmap.tobytes("png")).decode("ascii")
             content.append({"type": "text", "text": f"--- Page {i + 1} ---"})
             content.append(
@@ -186,12 +211,12 @@ def extract_sop(pdf_path: Path | str) -> SopExtraction:
         **kwargs,
     )
 
-    gemini_result = response.choices[0].message.parsed
-    if gemini_result is None:
+    parsed = response.choices[0].message.parsed
+    if parsed is None:
         raise RuntimeError("Azure OpenAI did not return a parsed structured result")
 
     return to_sop_extraction(
-        gemini_result,
+        parsed,
         source_pdf=pdf_path.name,
         extraction_model=settings.chat_deployment,
     )

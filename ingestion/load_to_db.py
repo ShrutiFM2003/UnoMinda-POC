@@ -23,11 +23,13 @@ if __name__ == "__main__":
     create_all()
     session = get_session()
     try:
-        version = load_extraction(session, extraction)
-        chunk_count = index_document_version(session, version, extraction)
+        result = load_extraction(session, extraction)
+        chunk_count = index_document_version(
+            session, result.version, extraction, result.removed_chunk_ids
+        )
         print(
-            f"Loaded {extraction.document.code} rev{version.revision_number} "
-            f"(document_version.id={version.id}), indexed {chunk_count} chunks"
+            f"Loaded {extraction.document.code} rev{result.version.revision_number} "
+            f"(document_version.id={result.version.id}), indexed {chunk_count} chunks"
         )
     finally:
         session.close()
