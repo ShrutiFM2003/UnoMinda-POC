@@ -18,7 +18,12 @@ def chat(question: str, history: list[HistoryTurn]) -> dict:
     # Collapse the (possibly many) retrieved chunks down to one entry per
     # source document — a citation should name which SOP backed the answer,
     # not list every chunk pulled from it. Keep the page of the
-    # highest-scoring chunk so the frontend can link straight to it.
+    # highest-scoring chunk so the frontend can link straight to it. A
+    # document-scoped answer gives every chunk the same score (1.0, see
+    # `_scoped_sources`), so ties are common — on a tie, prefer the earlier
+    # page rather than whichever chunk happened to come last out of the DB,
+    # since the earlier page is where the document's primary content (e.g.
+    # the flow itself) actually starts.
     documents: dict[tuple[str, str], dict] = {}
     for s in result.sources:
         key = (s.document_code, s.revision_number)
@@ -33,9 +38,11 @@ def chat(question: str, history: list[HistoryTurn]) -> dict:
             },
         )
         doc["chunk_count"] += 1
-        if s.score >= doc["top_score"]:
+        if s.score > doc["top_score"]:
             doc["top_score"] = s.score
             doc["top_page"] = s.page_number
+        elif s.score == doc["top_score"]:
+            doc["top_page"] = min(doc["top_page"], s.page_number)
 
     return {
         "answer": result.answer,

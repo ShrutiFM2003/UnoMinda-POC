@@ -1,0 +1,18 @@
+{
+  "run_id": "run_20261218_full",
+  "started_at": "2026-12-18T09:15:54.809674+00:00",
+  "dataset_path": "C:\\Users\\shrut\\Desktop\\flairminds\\UnomindaPOC\\UnoMinda-POC\\evaluation\\dataset\\questions.json",
+  "dataset_sha256_16": "ce81fe751bc347f9",
+  "dataset_question_count": 452,
+  "planned_this_invocation": 452,
+  "skipped_already_done": 0,
+  "config": {
+    "chat_deployment": "gpt-5.4-mini",
+    "embedding_deployment": "text-embedding-3-small",
+    "api_version": "2024-10-21",
+    "reasoning_effort": "high"
+  },
+  "status": "completed",
+  "completed_at": "2026-12-18T10:04:27.151483+00:00",
+  "error_count": 0
+}

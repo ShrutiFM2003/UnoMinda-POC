@@ -264,59 +264,112 @@
   .nav-btn.active { background: var(--side-active); color: #fff; }
 
   /* --- Document library view --- */
-  #libraryView { flex: 1; overflow-y: auto; padding: 1.4rem clamp(1rem, 6vw, 4rem); display: none; }
+  #libraryView { flex: 1; overflow-y: auto; padding: 1.4rem clamp(1rem, 6vw, 4rem) 2.5rem; display: none; }
   #libraryView.open { display: block; }
-  #libraryToolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; }
+
+  #libraryStats { display: flex; gap: 1.6rem; margin-bottom: 1.1rem; }
+  .lib-stat { display: flex; flex-direction: column; gap: 0.1rem; }
+  .lib-stat .num { font-family: var(--font-display); font-weight: 700; font-size: 1.3rem; color: var(--text); }
+  .lib-stat .label { font-size: 0.74rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+
+  #libraryToolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1.3rem; }
   #librarySearch {
-    flex: 1; padding: 0.55rem 0.85rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-    font-size: 0.88rem; font-family: inherit; outline: none; background: var(--surface);
+    flex: 1; padding: 0.62rem 0.95rem; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+    font-size: 0.88rem; font-family: inherit; outline: none; background: var(--surface); transition: border-color 0.12s, box-shadow 0.12s;
   }
-  #librarySearch:focus { border-color: var(--accent); }
+  #librarySearch:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   #libraryRefreshBtn {
-    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: var(--radius-sm);
-    padding: 0.55rem 0.9rem; font-size: 0.85rem; cursor: pointer; transition: background 0.12s;
+    display: flex; align-items: center; gap: 0.4rem;
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: var(--radius-md);
+    padding: 0.6rem 1rem; font-size: 0.85rem; font-weight: 500; cursor: pointer; transition: background 0.12s, border-color 0.12s;
   }
-  #libraryRefreshBtn:hover { background: var(--surface-alt); }
+  #libraryRefreshBtn:hover { background: var(--surface-alt); border-color: var(--border-strong); }
+
   .doc-card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
-    padding: 0.9rem 1.05rem; margin-bottom: 0.7rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 1.15rem 1.3rem; margin-bottom: 0.9rem; transition: box-shadow 0.15s, border-color 0.15s;
   }
+  .doc-card:hover { box-shadow: var(--shadow-md); border-color: var(--border-strong); }
   .doc-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.8rem; }
-  .doc-card-title { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; }
-  .doc-card-sub { color: var(--text-muted); font-size: 0.82rem; margin-top: 0.15rem; }
+  .doc-code-chip {
+    display: inline-block; font-family: var(--font-display); font-weight: 600; font-size: 0.74rem;
+    letter-spacing: 0.02em; color: var(--accent-strong); background: var(--accent-soft);
+    padding: 0.18rem 0.55rem; border-radius: 999px; margin-bottom: 0.4rem;
+  }
+  .doc-card-title { font-family: var(--font-display); font-weight: 600; font-size: 1.02rem; line-height: 1.3; }
+  .doc-card-sub { color: var(--text-muted); font-size: 0.82rem; margin-top: 0.3rem; display: flex; align-items: center; gap: 0.35rem; }
   .doc-card-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
-  .doc-card-actions button {
+  .icon-btn {
+    display: inline-flex; align-items: center; gap: 0.35rem;
     border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: var(--radius-sm);
-    padding: 0.35rem 0.7rem; font-size: 0.78rem; cursor: pointer; transition: background 0.12s;
+    padding: 0.4rem 0.75rem; font-size: 0.78rem; font-weight: 500; cursor: pointer; transition: background 0.12s, border-color 0.12s;
   }
-  .doc-card-actions button:hover { background: var(--surface-alt); }
-  .doc-card-actions button.danger { color: var(--danger); border-color: var(--danger); }
-  .doc-card-actions button.danger:hover { background: #fdecee; }
-  .doc-versions { margin-top: 0.6rem; display: flex; flex-direction: column; gap: 0.35rem; }
+  .icon-btn:hover { background: var(--surface-alt); border-color: var(--text-faint); }
+  .icon-btn:disabled { opacity: 0.55; cursor: default; }
+  .icon-btn.danger { color: var(--danger-strong); border-color: #f2c3c9; background: #fdf4f5; }
+  .icon-btn.danger:hover { background: #fdecee; border-color: var(--danger); }
+  .icon-btn.subtle { border-color: transparent; background: transparent; color: var(--text-muted); }
+  .icon-btn.subtle:hover { background: var(--surface-alt); color: var(--text); }
+
+  .doc-versions { margin-top: 0.9rem; display: flex; flex-direction: column; gap: 0.5rem; }
   .doc-version-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
-    font-size: 0.83rem; padding: 0.4rem 0.6rem; background: var(--surface-alt); border-radius: var(--radius-sm);
+    display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap;
+    padding: 0.55rem 0.7rem; background: var(--surface-alt); border: 1px solid transparent; border-radius: var(--radius-md);
+    transition: border-color 0.12s;
   }
+  .doc-version-row:has(+ .doc-version-details.open) { border-color: var(--border); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .version-row-main { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }
+  .rev-badge {
+    flex-shrink: 0; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: var(--accent-soft); color: var(--accent-strong);
+    font-family: var(--font-display); font-weight: 700; font-size: 0.78rem;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .version-row-info { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+  .version-row-date { font-size: 0.82rem; color: var(--text); }
+  .version-row-sub { font-size: 0.76rem; color: var(--text-muted); }
+  .version-row-actions { display: flex; gap: 0.4rem; flex-shrink: 0; align-items: center; }
+
   .status-pill {
-    font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
-    padding: 0.15rem 0.5rem; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+    padding: 0.22rem 0.55rem 0.22rem 0.45rem; border-radius: 999px; width: fit-content;
   }
+  .status-pill::before { content: ''; width: 0.4rem; height: 0.4rem; border-radius: 50%; background: currentColor; }
   .status-pill.completed { background: #e6f6ec; color: #1a7a3e; }
   .status-pill.pending, .status-pill.processing { background: var(--warning-bg); color: var(--warning-text); }
   .status-pill.failed { background: #fdecee; color: var(--danger-strong); }
-  .library-empty { color: var(--text-muted); font-size: 0.9rem; text-align: center; padding: 3rem 1rem; }
-  .doc-version-details {
-    display: none; margin: 0.4rem 0 0.2rem; padding: 0.75rem 0.85rem;
-    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
-    font-size: 0.82rem; line-height: 1.5;
+
+  .library-empty {
+    color: var(--text-muted); font-size: 0.9rem; text-align: center; padding: 3.5rem 1rem;
+    background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--radius-lg);
   }
-  .doc-version-details.open { display: block; }
-  .doc-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.5rem 1rem; margin-bottom: 0.6rem; }
+  .library-empty .emoji { font-size: 1.8rem; display: block; margin-bottom: 0.6rem; }
+  .library-empty code { background: var(--surface-alt); padding: 0.1em 0.4em; border-radius: 4px; }
+
+  .doc-version-details {
+    display: none; margin: -0.1rem 0 0.2rem; padding: 1rem 1.1rem;
+    background: var(--surface); border: 1px solid var(--border); border-top: none;
+    border-radius: 0 0 var(--radius-md) var(--radius-md); font-size: 0.85rem; line-height: 1.55;
+  }
+  .doc-version-details.open { display: block; animation: detailsIn 0.15s ease-out; }
+  @keyframes detailsIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
+
+  .doc-section + .doc-section { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+  .doc-section-label {
+    font-family: var(--font-display); font-size: 0.68rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--text-faint); margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.35rem;
+  }
+  .doc-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.6rem 1.2rem; }
   .doc-meta-label { color: var(--text-muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; }
-  .doc-meta-value { font-size: 0.85rem; }
-  .doc-summary { margin: 0.5rem 0; }
-  .doc-keypoints { margin: 0.3rem 0 0; padding-left: 1.1rem; }
-  .doc-keypoints li { margin-bottom: 0.2rem; }
+  .doc-meta-value { font-size: 0.86rem; margin-top: 0.1rem; }
+  .doc-summary { margin: 0 0 0.55rem; }
+  .doc-summary:last-child { margin-bottom: 0; }
+  .doc-summary strong { color: var(--text); }
+  .doc-keypoints { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
+  .doc-keypoints li { padding-left: 1.35rem; position: relative; }
+  .doc-keypoints li::before {
+    content: '✓'; position: absolute; left: 0; top: 0; color: var(--accent); font-weight: 700; font-size: 0.8rem;
+  }
 </style>
 </head>
 <body>
@@ -344,6 +397,7 @@
       <button id="sendBtn">➤</button>
     </div>
     <div id="libraryView">
+      <div id="libraryStats"></div>
       <div id="libraryToolbar">
         <input id="librarySearch" type="text" placeholder="Search by document code or title...">
         <button id="libraryRefreshBtn">↻ Refresh</button>
@@ -789,6 +843,7 @@ const navChatBtn = document.getElementById('navChatBtn');
 const navLibraryBtn = document.getElementById('navLibraryBtn');
 const libraryView = document.getElementById('libraryView');
 const libraryList = document.getElementById('libraryList');
+const libraryStats = document.getElementById('libraryStats');
 const librarySearch = document.getElementById('librarySearch');
 const libraryRefreshBtn = document.getElementById('libraryRefreshBtn');
 const inputbarEl = document.getElementById('inputbar');
@@ -860,9 +915,22 @@ function renderLibrary() {
     !query || d.code.toLowerCase().includes(query) || d.title.toLowerCase().includes(query)
   );
   const jobs = libraryData.jobs || [];
+  const allDocs = libraryData.documents || [];
+
+  const totalRevisions = allDocs.reduce((n, d) => n + d.versions.length, 0);
+  const totalChunks = allDocs.reduce((n, d) => n + d.versions.reduce((m, v) => m + (v.chunk_count || 0), 0), 0);
+  libraryStats.innerHTML = allDocs.length ? `
+    <div class="lib-stat"><span class="num">${allDocs.length}</span><span class="label">Documents</span></div>
+    <div class="lib-stat"><span class="num">${totalRevisions}</span><span class="label">Revisions</span></div>
+    <div class="lib-stat"><span class="num">${totalChunks}</span><span class="label">Chunks indexed</span></div>
+  ` : '';
 
   if (!docs.length && !jobs.length) {
-    libraryList.innerHTML = '<div class="library-empty">No documents ingested yet. Upload one from the chat view, or bulk-load a folder via <code>ingestion/bulk_ingest.py</code>.</div>';
+    libraryList.innerHTML = `<div class="library-empty">
+      <span class="emoji">📂</span>
+      ${query ? 'No documents match your search.' :
+        'No documents ingested yet. Upload one from the chat view, or bulk-load a folder via <code>ingestion/bulk_ingest.py</code>.'}
+    </div>`;
     return;
   }
 
@@ -893,26 +961,39 @@ function renderLibrary() {
       const metaHtml = metaRows.map(([label, val]) => `
         <div><div class="doc-meta-label">${escapeHtml(label)}</div><div class="doc-meta-value">${escapeHtml(val)}</div></div>
       `).join('');
+      const metaSection = metaRows.length
+        ? `<div class="doc-section"><div class="doc-section-label">📋 Overview</div><div class="doc-meta-grid">${metaHtml}</div></div>` : '';
       const purposeHtml = v.purpose ? `<div class="doc-summary"><strong>Purpose:</strong> ${escapeHtml(v.purpose)}</div>` : '';
       const scopeHtml = v.scope ? `<div class="doc-summary"><strong>Scope:</strong> ${escapeHtml(v.scope)}</div>` : '';
-      const summaryHtml = v.summary ? `<div class="doc-summary"><strong>Summary:</strong> ${escapeHtml(v.summary)}</div>` : '';
+      const purposeScopeSection = (purposeHtml || scopeHtml)
+        ? `<div class="doc-section">${purposeHtml}${scopeHtml}</div>` : '';
+      const summaryHtml = v.summary ? `<div class="doc-summary">${escapeHtml(v.summary)}</div>` : '';
+      const summarySection = summaryHtml
+        ? `<div class="doc-section"><div class="doc-section-label">📝 Summary</div>${summaryHtml}</div>` : '';
       const keyPointsHtml = (v.key_points && v.key_points.length)
-        ? `<div class="doc-meta-label" style="margin-top:0.4rem">Key points</div><ul class="doc-keypoints">${v.key_points.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>`
-        : '';
-      const hasDetails = metaRows.length || purposeHtml || scopeHtml || summaryHtml || keyPointsHtml;
+        ? `<ul class="doc-keypoints">${v.key_points.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>` : '';
+      const keyPointsSection = keyPointsHtml
+        ? `<div class="doc-section"><div class="doc-section-label">✦ Key points</div>${keyPointsHtml}</div>` : '';
+      const hasDetails = metaSection || purposeScopeSection || summarySection || keyPointsSection;
       const detailsBody = hasDetails
-        ? `<div class="doc-meta-grid">${metaHtml}</div>${purposeHtml}${scopeHtml}${summaryHtml}${keyPointsHtml}`
+        ? `${metaSection}${purposeScopeSection}${summarySection}${keyPointsSection}`
         : '<div style="color:var(--text-muted)">No metadata extracted for this revision yet — try Reprocess.</div>';
 
       return `
       <div class="doc-version-row">
-        <span>Rev ${escapeHtml(v.revision_number)} · ${v.chunk_count} chunks · ${new Date(v.created_at).toLocaleString()}</span>
-        <span style="display:flex;align-items:center;gap:0.5rem">
+        <div class="version-row-main">
+          <span class="rev-badge">${escapeHtml(v.revision_number)}</span>
+          <div class="version-row-info">
+            <span class="version-row-date">Rev ${escapeHtml(v.revision_number)} · ${new Date(v.created_at).toLocaleDateString()}</span>
+            <span class="version-row-sub">${v.chunk_count} chunks indexed</span>
+          </div>
           <span class="status-pill ${v.status}">${v.status}</span>
-          <button data-action="details" data-target="${detailsId}">Details</button>
-          <button data-action="view" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">View PDF</button>
-          <button data-action="reprocess" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">Reprocess</button>
-        </span>
+        </div>
+        <div class="version-row-actions">
+          <button class="icon-btn subtle" data-action="details" data-target="${detailsId}">Details</button>
+          <button class="icon-btn" data-action="view" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">👁 View PDF</button>
+          <button class="icon-btn" data-action="reprocess" data-code="${escapeHtml(d.code)}" data-rev="${escapeHtml(v.revision_number)}">↻ Reprocess</button>
+        </div>
       </div>
       <div class="doc-version-details" id="${detailsId}">${detailsBody}</div>`;
     }).join('');
@@ -920,11 +1001,12 @@ function renderLibrary() {
     html += `<div class="doc-card">
       <div class="doc-card-head">
         <div>
-          <div class="doc-card-title">${escapeHtml(d.code)} — ${escapeHtml(d.title)}</div>
+          <span class="doc-code-chip">${escapeHtml(d.code)}</span>
+          <div class="doc-card-title">${escapeHtml(d.title)}</div>
           <div class="doc-card-sub">${d.versions.length} revision${d.versions.length === 1 ? '' : 's'} indexed</div>
         </div>
         <div class="doc-card-actions">
-          <button class="danger" data-action="delete" data-code="${escapeHtml(d.code)}">Delete</button>
+          <button class="icon-btn danger" data-action="delete" data-code="${escapeHtml(d.code)}">🗑 Delete</button>
         </div>
       </div>
       <div class="doc-versions">${versionsHtml}</div>

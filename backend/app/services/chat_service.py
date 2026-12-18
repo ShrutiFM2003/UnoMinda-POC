@@ -34,6 +34,14 @@ Cite every claim inline like (SOP-0719 rev04, step 5, p.1). If the context
 does not contain the answer, say you could not find it in the documents —
 do not guess.
 
+Exception: when an answer opens with a short introductory/overview
+paragraph (e.g. a "Purpose" line at the top of a document summary), leave
+that opening paragraph free of citations — it reads better as a clean,
+quick orientation, not a line followed by a pile of references. Save every
+citation for the detailed points that follow it (each step, risk, term,
+customer requirement, etc.), where it belongs right next to the specific
+fact it backs.
+
 Never expose how this context was assembled. Don't write phrases like
 "indexed passages", "numbered context passages", "revision-history
 passages", "retrieved chunks", "the context above", or similar — the user

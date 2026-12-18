@@ -53,30 +53,38 @@ def build_mermaid(
 
     workflow = version.workflow
     step_by_number = {s.step_number: s for s in workflow.steps if s.step_number is not None}
+    # Most documents' transitions reference a step by its number, but at
+    # least one (confirmed: SOP-0603) references every step by its label
+    # text instead — functionally fine (every step still gets a node), but
+    # since only the digit branch below ever looked up the real WorkflowStep,
+    # those steps rendered as plain boxes with no number, and every decision
+    # among them (e.g. "Skill assessment ?") rendered as a rectangle instead
+    # of a diamond. Resolve by label too, so a text key gets the same
+    # step-number prefix and decision shape a numeric key would.
+    step_by_label = {s.label.strip().lower(): s for s in workflow.steps if s.step_number is not None}
     transitions = workflow.transitions
 
     # Plain, uncolored shapes matching the standard flowchart legend:
     # oval/stadium for start/finish, rectangle for a process/action step,
     # diamond for a decision. Page-break connectors are resolved through
-    # at extraction time and never stored, so there is no connector shape
-    # here — any non-numeric, non-Start/Finish key is an unnumbered
-    # side-branch box (e.g. a secondary NOT-OK column entry), rendered
-    # as a normal box using its own text.
+    # at extraction time and never stored, so a non-numeric, non-Start/
+    # Finish key is either a real step referenced by its label (see
+    # step_by_label above) or a genuine unnumbered side-branch box (e.g. a
+    # secondary NOT-OK column entry), rendered as a normal box using its
+    # own text.
     def node_def(key: str) -> str:
         node_id = _node_id(key)
         if key == "Start":
             return f'{node_id}(["Start"])'
         if key == "Finish":
             return f'{node_id}(["Finish"])'
-        if key.isdigit():
-            step = step_by_number.get(int(key))
-            if step is None:
-                return f'{node_id}["{_label(key)}"]'
-            label = _label(f"{step.step_number}: {step.label}")
-            if step.step_type == "decision":
-                return f'{node_id}{{"{label}"}}'
-            return f'{node_id}["{label}"]'
-        return f'{node_id}["{_label(key)}"]'
+        step = step_by_number.get(int(key)) if key.isdigit() else step_by_label.get(key.strip().lower())
+        if step is None:
+            return f'{node_id}["{_label(key)}"]'
+        label = _label(f"{step.step_number}: {step.label}")
+        if step.step_type == "decision":
+            return f'{node_id}{{"{label}"}}'
+        return f'{node_id}["{label}"]'
 
     if step_numbers:
         wanted = {str(n) for n in step_numbers}

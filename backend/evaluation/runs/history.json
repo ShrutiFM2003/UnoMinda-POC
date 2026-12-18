@@ -1,0 +1,29 @@
+[
+  {
+    "run_id": "run_20261218_full",
+    "scored_at": "2026-12-18T10:35:39.671961+00:00",
+    "config": {
+      "chat_deployment": "gpt-5.4-mini",
+      "embedding_deployment": "text-embedding-3-small",
+      "api_version": "2024-10-21",
+      "reasoning_effort": "high"
+    },
+    "headline": {
+      "context_precision_mean": 0.1867645604365186,
+      "context_recall_mean": 0.9922518159806296,
+      "hit_rate_at_k_mean": 0.513317191283293,
+      "mrr_mean": 0.4798931283034859,
+      "answer_correctness_mean": 0.7046731234866828,
+      "completeness_mean": 0.633365617433414,
+      "hallucination_rate": 0.4891041162227603,
+      "citation_accuracy_mean": 1.0,
+      "faithfulness_mean": null,
+      "answer_relevancy_mean": null,
+      "unanswerable_handled_well_rate": 1.0,
+      "ambiguous_handled_well_rate": 0.9375,
+      "n_failures": 241,
+      "api_error_rate": 0.0,
+      "response_time_p95_s": 18.5293
+    }
+  }
+]
