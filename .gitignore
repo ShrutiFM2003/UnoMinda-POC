@@ -3,8 +3,8 @@
 
 # proprietary client documents - never push these
 SOPs/
-uploads/
-ingestion/extracted/
+data/uploads/
+data/extracted/
 
 # python
 .venv/

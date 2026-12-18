@@ -1,0 +1,11 @@
+# Extra dependencies for the evaluation framework ONLY.
+# Never required by the production app (see ../requirements.txt) — install
+# into the same venv with:
+#   pip install -r evaluation/requirements-eval.txt
+#
+# Verified with `pip install ragas --dry-run` against this project's pinned
+# openai==3.66.0 / pydantic==2.14.4: resolves cleanly, does not need to
+# change either of those or any other already-pinned production package.
+ragas==0.4.4
+langchain-openai==1.8.10
+pandas==3.1.2
