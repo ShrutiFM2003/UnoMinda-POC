@@ -39,7 +39,7 @@ _CITATION_RE = re.compile(
     r"\(([A-Za-z0-9][A-Za-z0-9\- ]*?)\s+rev([\w.]+)(?:,\s*step\s*(\d+))?,\s*p\.(\d+)\)"
 )
 
-_MAX_CONTEXT_CHARS = 9000
+_MAX_CONTEXT_CHARS = 60000
 
 
 def _parse_citations(answer: str) -> list[tuple[str, int]]:
@@ -109,7 +109,17 @@ Scoring guidance:
 
 
 def _build_context_blob(record: dict) -> str:
-    texts = [s.get("text", "") for s in record.get("cited_sources") or record.get("retrieved_sources") or []]
+    """Every source the chatbot actually had in its prompt — never
+    `cited_sources` (the narrower, post-hoc set the model happened to
+    inline-cite). Confirmed live: for a long "explain the whole workflow"
+    or "compare across documents" answer, the model draws on far more
+    retrieved chunks than it individually cites, so judging hallucination
+    against cited_sources alone flagged plenty of real, grounded claims as
+    unsupported just because their chunk wasn't inline-cited — concentrated
+    exactly in the question types with the sparsest citation-to-content
+    ratio (workflow, multi_document), which is what gave those categories
+    an implausibly high hallucination rate."""
+    texts = [s.get("text", "") for s in record.get("retrieved_sources") or []]
     blob = "\n\n---\n\n".join(texts)
     return blob[:_MAX_CONTEXT_CHARS]
 

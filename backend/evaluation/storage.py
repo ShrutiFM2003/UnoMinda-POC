@@ -64,6 +64,13 @@ def save_scored_results(run_id: str, scored_rows: list[dict]) -> Path:
     return path
 
 
+def load_scored_results(run_id: str) -> list[dict]:
+    path = run_dir(run_id) / "scored_results.json"
+    if not path.exists():
+        raise FileNotFoundError(f"No scored_results.json for run {run_id!r} — run evaluation.runner first.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def save_summary(run_id: str, summary: dict) -> Path:
     path = run_dir(run_id) / "summary.json"
     path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")

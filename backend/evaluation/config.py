@@ -27,7 +27,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dotenv import load_dotenv  # noqa: E402
 
-load_dotenv(PROJECT_ROOT / ".env")
+# PROJECT_ROOT (backend/) is right for sys.path (that's where the `app`
+# package lives), but .env sits one level up, at the repo root — since the
+# backend/frontend/evaluation reorg moved this file under backend/evaluation.
+load_dotenv(PROJECT_ROOT.parent / ".env")
 
 RUNS_DIR = EVAL_ROOT / "runs"
 DATASET_PATH = EVAL_ROOT / "dataset" / "questions.json"

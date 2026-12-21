@@ -56,7 +56,14 @@ def get_settings() -> AzureSettings:
 # "processing" forever with no visible error. Vision extraction over
 # several page images is the slowest call this app makes, so the bound
 # has to be generous — set from the slow end, not the typical case.
-_REQUEST_TIMEOUT_SECONDS = 300
+# Confirmed too tight even at 600s: with AZURE_OPENAI_REASONING_EFFORT=high,
+# a 20-40+ step, multi-page document's structured-output vision call
+# genuinely needs more than 10 minutes of reasoning to finish (confirmed not
+# a quota/throttling issue — the deployment answers a trivial text call in
+# ~2s with ample rate-limit headroom; it's reasoning depth vs. document
+# complexity, not server health). Raised generously rather than lowering
+# reasoning_effort, since that's shared with chat answering too.
+_REQUEST_TIMEOUT_SECONDS = 1800
 
 
 def get_client() -> AzureOpenAI:

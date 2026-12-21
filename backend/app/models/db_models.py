@@ -68,6 +68,9 @@ class DocumentVersion(Base):
     opportunities: Mapped[list["OpportunityItem"]] = relationship(
         back_populates="document_version", cascade="all, delete-orphan"
     )
+    sla_matrix_entries: Mapped[list["SlaMatrixEntry"]] = relationship(
+        back_populates="document_version", cascade="all, delete-orphan"
+    )
     terms: Mapped[list["Term"]] = relationship(
         back_populates="document_version", cascade="all, delete-orphan"
     )
@@ -253,6 +256,28 @@ class OpportunityItem(Base):
     page_number: Mapped[int] = mapped_column()
 
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="opportunities")
+
+
+class SlaMatrixEntry(Base):
+    """One row of a standalone SLA & Escalation Matrix table — see
+    app.models.schema.SlaMatrixEntry. `escalation_steps` is stored as JSON
+    (a list of {"role": ..., "sla": ...} dicts) rather than a child table:
+    it's an ordered ladder read-and-displayed as a unit, never queried or
+    filtered by individual rung, so a child table would add a join for no
+    real benefit — the same tradeoff `iatf_clauses`/`key_points` above
+    already make for similar list-of-primitives/small-dicts data."""
+
+    __tablename__ = "sla_matrix_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_version_id: Mapped[int] = mapped_column(ForeignKey("document_versions.id"))
+    activity: Mapped[str] = mapped_column(String)
+    responsible_role: Mapped[str | None] = mapped_column(String, nullable=True)
+    initial_sla: Mapped[str | None] = mapped_column(String, nullable=True)
+    escalation_steps: Mapped[list] = mapped_column(JSON, default=list)
+    page_number: Mapped[int] = mapped_column()
+
+    document_version: Mapped["DocumentVersion"] = relationship(back_populates="sla_matrix_entries")
 
 
 class Term(Base):

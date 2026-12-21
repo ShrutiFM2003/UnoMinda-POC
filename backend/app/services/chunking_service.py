@@ -17,15 +17,18 @@ from app.models.schema import SopExtraction, StepType, WorkflowTransition
 @dataclass
 class Chunk:
     # Content types describe the SOP's own process (what it says) —
-    # "step" | "risk" | "opportunity" | "term" | "customer_requirement" |
-    # "side_note" | "document_reference". "revision_history" is different in
-    # kind, not just another entry in that list: it's document-control
-    # metadata — who changed this document and when — not part of what the
-    # process itself says to do. It's chunked and embedded the same way so
-    # it's still searchable, but keep that distinction in mind if retrieval
-    # is ever tuned per chunk_type (e.g. excluding it from a content-only
-    # ranking), since it answers a different kind of question
-    # ("what changed in rev 03") than every other type here.
+    # "step" | "risk" | "opportunity" | "sla_matrix" | "term" |
+    # "customer_requirement" | "side_note" | "document_reference".
+    # "revision_history" and
+    # "document_header" are different in kind, not just another entry in
+    # that list: they're document-control/cover-page metadata — who changed
+    # this document and when, and its purpose/scope/process owner — not
+    # part of what the process itself says to do. They're chunked and
+    # embedded the same way so they're still searchable, but keep that
+    # distinction in mind if retrieval is ever tuned per chunk_type (e.g.
+    # excluding them from a content-only ranking), since they answer a
+    # different kind of question ("what changed in rev 03", "who owns this
+    # process") than every other type here.
     chunk_type: str
     text: str
     page_number: int
@@ -77,25 +80,83 @@ def _walk_backward(key: int | str, to_map: dict, visited: set | None = None) -> 
     return key
 
 
-def _outgoing(step_number: int, from_map: dict) -> list[tuple[int | str, str | None]]:
+def _outgoing(key: int | str, from_map: dict) -> list[tuple[int | str, str | None]]:
     """(target, condition) for each path out of a step, resolved through
     any unnumbered side-branch chain so the flow reads continuously."""
-    return [(_walk_forward(t.to_step, from_map), t.condition) for t in from_map.get(step_number, [])]
+    return [(_walk_forward(t.to_step, from_map), t.condition) for t in from_map.get(key, [])]
 
 
-def _incoming(step_number: int, to_map: dict) -> list[tuple[int | str, str | None]]:
-    return [(_walk_backward(t.from_step, to_map), t.condition) for t in to_map.get(step_number, [])]
+def _incoming(key: int | str, to_map: dict) -> list[tuple[int | str, str | None]]:
+    return [(_walk_backward(t.from_step, to_map), t.condition) for t in to_map.get(key, [])]
+
+
+def document_header_chunk(version) -> Chunk | None:
+    """Purpose/scope/process owner/IATF clauses are extracted onto
+    `document_version` (the cover-page header fields), not onto any
+    workflow step — so unlike every other chunk type above, nothing here
+    ever turned them into a retrievable passage. The model was then asked
+    to answer "who is the process owner" or "what is the scope" from
+    context that never contained the answer, and (correctly, per its own
+    instructions) said it couldn't find it — confirmed live against the
+    evaluation run: process-owner/scope/purpose questions failed with the
+    exact content present in Postgres but absent from every retrieved
+    chunk. One chunk per document version puts these header fields in
+    context like anything else, citable the same way. No source page is
+    tracked for them in the schema (unlike every other extracted item),
+    so this always cites p.1 — the cover page these fields are printed
+    on in every SOP seen so far.
+
+    Duck-typed on purpose/scope/process_owner/iatf_clauses so it also
+    accepts a stored `app.models.db_models.DocumentVersion` row directly —
+    used by `ingestion.backfill_document_header_chunks` to add this chunk
+    for document versions that were indexed before it existed, without a
+    fresh extraction.
+    """
+    lines = []
+    if version.process_owner:
+        lines.append(f"Process owner: {version.process_owner}")
+    if version.purpose:
+        lines.append(f"Purpose: {version.purpose}")
+    if version.scope:
+        lines.append(f"Scope: {version.scope}")
+    if version.iatf_clauses:
+        lines.append("IATF clauses: " + ", ".join(version.iatf_clauses))
+    if not lines:
+        return None
+    return Chunk(chunk_type="document_header", text="\n".join(lines), page_number=1)
+
+
+def sla_matrix_chunk(entry) -> Chunk:
+    """One chunk per SLA matrix row (app.models.schema.SlaMatrixEntry) —
+    duck-typed the same way as document_header_chunk, so a one-off backfill
+    script can build the same chunk from hand-verified source-PDF data
+    without needing a full extraction run."""
+    lines = [f"Activity: {entry.activity}"]
+    if entry.responsible_role:
+        lines.append(f"Responsible: {entry.responsible_role}")
+    if entry.initial_sla:
+        lines.append(f"SLA: {entry.initial_sla}")
+    if entry.escalation_steps:
+        rungs = [
+            step.role + (f" ({step.sla})" if step.sla else "") for step in entry.escalation_steps
+        ]
+        lines.append("Escalation: " + " -> ".join(rungs))
+    return Chunk(chunk_type="sla_matrix", text="\n".join(lines), page_number=entry.source.page_number)
 
 
 def build_chunks(extraction: SopExtraction) -> list[Chunk]:
     chunks: list[Chunk] = []
     from_map, to_map = _index_transitions(extraction.workflow_transitions)
 
+    header = document_header_chunk(extraction.document_version)
+    if header is not None:
+        chunks.append(header)
+
     for s in extraction.workflow_steps:
         if s.step_type not in (StepType.activity, StepType.decision):
             continue  # start/finish/connector nodes carry no searchable content
 
-        lines = [f"Step {s.step_number}: {s.label}"]
+        lines = [f"Step {s.step_number}: {s.label}" if s.step_number is not None else s.label]
         if s.responsibility:
             lines.append(f"Responsibility: {s.responsibility}")
         if s.description:
@@ -111,22 +172,28 @@ def build_chunks(extraction: SopExtraction) -> list[Chunk]:
                 "References: " + "; ".join(r.label for r in s.references)
             )
 
-        if s.step_number is not None:
-            outgoing = _outgoing(s.step_number, from_map)
-            if outgoing:
-                parts = [
-                    f"{_step_label(target)} (if {cond})" if cond else _step_label(target)
-                    for target, cond in outgoing
-                ]
-                lines.append("Leads to: " + "; ".join(parts))
+        # An unnumbered step (e.g. a secondary-column box, or one of several
+        # parallel/alternative boxes sharing one step number in the source
+        # table) is still referenced in workflow_transitions — just by its
+        # own label text instead of a number. Resolve "Leads to"/"Preceded
+        # by" through that same key, or an unnumbered step's chunk would
+        # silently lose its place in the flow.
+        key = s.step_number if s.step_number is not None else s.label
+        outgoing = _outgoing(key, from_map)
+        if outgoing:
+            parts = [
+                f"{_step_label(target)} (if {cond})" if cond else _step_label(target)
+                for target, cond in outgoing
+            ]
+            lines.append("Leads to: " + "; ".join(parts))
 
-            incoming = _incoming(s.step_number, to_map)
-            if incoming:
-                parts = [
-                    f"{_step_label(source)} (if {cond})" if cond else _step_label(source)
-                    for source, cond in incoming
-                ]
-                lines.append("Preceded by: " + "; ".join(parts))
+        incoming = _incoming(key, to_map)
+        if incoming:
+            parts = [
+                f"{_step_label(source)} (if {cond})" if cond else _step_label(source)
+                for source, cond in incoming
+            ]
+            lines.append("Preceded by: " + "; ".join(parts))
 
         chunks.append(
             Chunk(
@@ -174,6 +241,9 @@ def build_chunks(extraction: SopExtraction) -> list[Chunk]:
         if o.control_reference:
             text += f"\nControl reference: {o.control_reference}"
         chunks.append(Chunk(chunk_type="opportunity", text=text, page_number=o.source.page_number))
+
+    for e in extraction.sla_matrix_entries:
+        chunks.append(sla_matrix_chunk(e))
 
     for t in extraction.terms:
         if not t.expansion:

@@ -5,6 +5,11 @@ in app.llm_config read the flowchart the way a process engineer does —
 boxes, arrows, decision diamonds, connectors — not just the table text,
 returning JSON constrained to `extraction_schema.RawSopExtraction`.
 
+A second, narrower vision pass (`_verify_extraction`) then re-checks that
+result against the same page images, specifically looking for a box the
+first pass skipped, and any correction it finds is merged in automatically
+(`_apply_verification`) before the result is returned.
+
 Note: AZURE_OPENAI_DEPLOYMENT must point to a vision-capable chat model
 (e.g. gpt-4o, gpt-4.1) — a text-only deployment cannot read the PDF pages.
 """
@@ -16,7 +21,7 @@ from pathlib import Path
 
 import pymupdf
 
-from app.models.extraction_schema import RawSopExtraction, to_sop_extraction
+from app.models.extraction_schema import RawSopExtraction, VerificationResult, to_sop_extraction
 from app.llm_config import get_client, get_settings
 from app.models.schema import SopExtraction
 
@@ -80,6 +85,25 @@ For flow pages specifically:
   a side note (e.g. a bypass condition like "if X not applicable, skip
   to here") — capture it as a side note tied to the nearest step, do
   not invent a step number for it.
+- Some rows fan out into two or more boxes drawn side by side under one
+  shared step number (one row in the SL.No/step column, e.g. "Lab
+  Validation" / "Fitment Trial (If Required)" / "Field Trial (If
+  Required)" all under step 20) — concurrent alternative activities, not
+  a decision (no diamond, no OK/NOT OK branch labels) and not a brief
+  side note (each box has its own full description/input/output, not a
+  one-line aside). Tell this apart from a true side note by its own
+  drawn arrows: if a box has its own arrow in from the row above and its
+  own arrow out to the row below, it is a real parallel step, however
+  short its text. Emit every one of these boxes as its own
+  workflow_step (activity, step_number left null since none of them is
+  individually numbered — the printed number belongs to the row as a
+  whole, not to any one box in it) and emit the full fan-out and fan-in
+  as their own transitions: one hop from the common predecessor into
+  each box (using that box's own text as the to_step), and one hop from
+  each box into the common successor (using that box's own text as the
+  from_step) — never a single transition that jumps straight from
+  predecessor to successor and skips the parallel boxes, and never
+  collapse them into one combined step.
 - Many flow pages draw TWO sub-columns side by side within the Process
   Flow Map column: a primary column (the main numbered sequence) and a
   secondary column beside it (unnumbered boxes forming an alternate
@@ -131,6 +155,28 @@ For flow pages specifically:
   bullet points/sentences within the cell — return it as a list with
   one array item per bullet/sentence, in the order printed, not as one
   combined paragraph.
+- A page may carry a standalone "SLA & Escalation Matrix" (or similar)
+  table: one row per activity/issue, each naming an initial responsible
+  role and SLA, then one or more escalation rungs (a role plus how long
+  before escalating to it, e.g. "+2 days -> Business Materials Head",
+  then "-> Business Head"). Extract every row as its own
+  sla_matrix_entry — do not just record the page as a "sla_matrix" page
+  type and stop, and do not fold these rows into risks, opportunities,
+  or document_references. Tables seen so far use 2 or 3 escalation
+  levels; list however many the row actually prints, in order, rather
+  than assuming a fixed count.
+- An SLA or timing note can also appear inline, next to or inside a
+  single flow-page step's own box (e.g. "SLA for raising RFQ to
+  Supplier after receiving Drg. - within 3 Days" printed right under
+  that step's activity text) rather than in a separate matrix table.
+  This is NOT an sla_matrix_entry (it has no escalation ladder) — it
+  belongs on that step: append it as its own item in the step's
+  `description` list (or, if it's physically a separate box with no
+  step number of its own, capture it as a side note tied to the nearest
+  step instead). Read every line printed in and around a step's box,
+  not just its main activity sentence — a short SLA/timing aside is
+  real content, not decoration, and dropping it silently is a known
+  failure mode confirmed live on this kind of document.
 - Any page may carry a standalone heading or banner title that applies
   to a whole table or section rather than to one row within it — e.g.
   "RISK AND OPPORTUNITY ASSESSMENT (Reviewed once in 12 months)" above
@@ -158,8 +204,119 @@ Rules:
 - Step numbers must be read from the printed step-number column, not
   inferred from reading order.
 
-  
+
 """
+
+# A second, narrower vision pass run after the first, full extraction
+# (Approach Note step 3's own single read occasionally skips a box in a
+# dense flow diagram — confirmed live on SOP-702R, which dropped two real
+# steps between "Receive the micro planning from Stakeholders" and
+# "Preparation of review minutes"). Rather than re-reading the whole
+# document from scratch (2x cost, still needs a diff step to find what
+# changed), this pass hands the model its own first-pass step/transition
+# list alongside the same page images and asks it to specifically check
+# for boxes it skipped — a much narrower, cheaper comparison task.
+VERIFICATION_PROMPT = (
+    EXTRACTION_PROMPT
+    + """
+--- SECOND PASS: VERIFICATION ---
+
+You already read this SOP once and produced the workflow step/transition
+list shown below. This is a second, targeted pass over the same page
+images — not a redo from scratch — to check that list for completeness.
+Apply all the same rules above (connectors are never steps, trace
+secondary/side-branch columns as their own chained hops, never invent or
+guess) while comparing the list against what is actually drawn.
+
+Look only for:
+- A box drawn in a Process Flow Map column that has no matching entry in
+  the known step list (most often: a box sitting between two steps the
+  list shows as directly connected, e.g. the list has step 6 -> step 7
+  directly, but the diagram actually draws one or more boxes between
+  them).
+- A drawn arrow that is missing from the known transition list.
+- A known transition that is wrong because it skips over a box you can
+  see drawn between its two endpoints — if so, add the correct hop(s)
+  through that box to missing_transitions AND list the skipping
+  transition in removed_transitions, so it isn't kept alongside the new,
+  correct path.
+
+Do not re-report anything already correctly in the list below, and do not
+rename or restate existing steps. If, after careful comparison, everything
+below already matches the diagram, set complete=true and leave every list
+empty.
+
+Known steps (step_number | step_type | label | page):
+{step_summary}
+
+Known transitions (from -> to [condition] | page):
+{transition_summary}
+"""
+)
+
+
+def _summarize_for_verification(raw: RawSopExtraction) -> tuple[str, str]:
+    step_lines = [
+        f"{s.step_number if s.step_number is not None else '(unnumbered)'} | {s.step_type} | "
+        f"{s.label} | p.{s.page_number}"
+        for s in raw.workflow_steps
+    ]
+    transition_lines = [
+        f"{t.from_step} -> {t.to_step}" + (f" [{t.condition}]" if t.condition else "") + f" | p.{t.page_number}"
+        for t in raw.workflow_transitions
+    ]
+    return "\n".join(step_lines) or "(none)", "\n".join(transition_lines) or "(none)"
+
+
+def _verify_extraction(
+    client, settings, page_images: list[dict], raw: RawSopExtraction
+) -> VerificationResult | None:
+    step_summary, transition_summary = _summarize_for_verification(raw)
+    kwargs = {}
+    if settings.reasoning_effort:
+        kwargs["reasoning_effort"] = settings.reasoning_effort
+
+    try:
+        response = client.beta.chat.completions.parse(
+            model=settings.chat_deployment,
+            messages=[
+                {
+                    "role": "system",
+                    "content": VERIFICATION_PROMPT.format(
+                        step_summary=step_summary, transition_summary=transition_summary
+                    ),
+                },
+                {"role": "user", "content": page_images},
+            ],
+            response_format=VerificationResult,
+            **kwargs,
+        )
+        return response.choices[0].message.parsed
+    except Exception:
+        # Best-effort safety net, not the extraction of record — if this
+        # pass fails for any reason (timeout, rate limit, bad parse),
+        # ingestion still proceeds with the first pass's result rather than
+        # failing the whole upload over it.
+        return None
+
+
+def _apply_verification(raw: RawSopExtraction, verification: VerificationResult | None) -> RawSopExtraction:
+    if not verification or (
+        not verification.missing_steps
+        and not verification.missing_transitions
+        and not verification.removed_transitions
+    ):
+        return raw
+
+    removed_pairs = {(r.from_step, r.to_step) for r in verification.removed_transitions}
+    kept_transitions = [t for t in raw.workflow_transitions if (t.from_step, t.to_step) not in removed_pairs]
+
+    return raw.model_copy(
+        update={
+            "workflow_steps": raw.workflow_steps + verification.missing_steps,
+            "workflow_transitions": kept_transitions + verification.missing_transitions,
+        }
+    )
 
 
 def _render_pages(pdf_path: Path) -> tuple[list[dict], int]:
@@ -214,6 +371,9 @@ def extract_sop(pdf_path: Path | str) -> SopExtraction:
     parsed = response.choices[0].message.parsed
     if parsed is None:
         raise RuntimeError("Azure OpenAI did not return a parsed structured result")
+
+    verification = _verify_extraction(client, settings, page_images, parsed)
+    parsed = _apply_verification(parsed, verification)
 
     return to_sop_extraction(
         parsed,

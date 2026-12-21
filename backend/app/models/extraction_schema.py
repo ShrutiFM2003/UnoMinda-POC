@@ -28,6 +28,8 @@ from app.models.schema import (
     RiskItem,
     PageHeading,
     SideNote,
+    SlaEscalationStep,
+    SlaMatrixEntry,
     SopExtraction,
     SourceRegion,
     StepReference,
@@ -130,6 +132,23 @@ class RawOpportunityItem(BaseModel):
     page_number: int
 
 
+class RawSlaEscalationStep(BaseModel):
+    role: str = Field(..., description='e.g. "Business Materials Head", "CEO"')
+    sla: Optional[str] = Field(None, description='Time before escalating to this role, as printed, e.g. "+2 days"')
+
+
+class RawSlaMatrixEntry(BaseModel):
+    activity: str = Field(..., description='the row\'s activity/issue label, e.g. "Supplier capacity confirmation"')
+    responsible_role: Optional[str] = Field(None, description="Initial owner, before any escalation")
+    initial_sla: Optional[str] = Field(None, description='Time before the first escalation, as printed')
+    escalation_steps: list[RawSlaEscalationStep] = Field(
+        default_factory=list,
+        description="Every escalation rung after the initial owner, in printed order (2 or 3 levels seen "
+        "so far — do not assume a fixed count, just list every level/role/SLA column the row actually has)",
+    )
+    page_number: int
+
+
 class RawPageHeading(BaseModel):
     text: str = Field(
         ...,
@@ -204,9 +223,48 @@ class RawSopExtraction(BaseModel):
     customer_requirements: list[RawCustomerRequirement] = Field(default_factory=list)
     risks: list[RawRiskItem] = Field(default_factory=list)
     opportunities: list[RawOpportunityItem] = Field(default_factory=list)
+    sla_matrix_entries: list[RawSlaMatrixEntry] = Field(default_factory=list)
     page_headings: list[RawPageHeading] = Field(default_factory=list)
     terms: list[RawTerm] = Field(default_factory=list)
     revision_history: list[RawRevisionHistoryEntry] = Field(default_factory=list)
+
+
+class RemovedTransition(BaseModel):
+    """A first-pass transition to delete during verification merge — see
+    VerificationResult.removed_transitions."""
+
+    from_step: str
+    to_step: str
+
+
+class VerificationResult(BaseModel):
+    """Response schema for the second, targeted vision pass that re-checks
+    a completed extraction's workflow_steps/workflow_transitions against
+    the same page images, looking specifically for boxes the first pass
+    skipped (see app.services.extraction_service._verify_extraction)."""
+
+    complete: bool = Field(
+        ..., description="true only if you found no missed steps, transitions, or incorrect connections"
+    )
+    missing_steps: list[RawStep] = Field(
+        default_factory=list,
+        description="Any step/box the known step list is missing. Same fields as a normal "
+        "workflow step; step_number may be null if it's an unnumbered side-branch box.",
+    )
+    missing_transitions: list[RawTransition] = Field(
+        default_factory=list,
+        description="Transitions needed to wire the missing steps into the flow (and any other "
+        "missed transition between steps already in the list).",
+    )
+    removed_transitions: list[RemovedTransition] = Field(
+        default_factory=list,
+        description="A known transition that is now wrong and must be deleted — most often "
+        "because a missing step was found between its two endpoints (e.g. if the known list has "
+        "6 -> 7 directly, but a missed box sits between them, add 6 -> missed box and missed box "
+        "-> 7 to missing_transitions, and list 6 -> 7 here so it isn't kept alongside the new, "
+        "correct path).",
+    )
+    notes: Optional[str] = Field(None, description="Anything uncertain or worth a human double-check")
 
 
 def to_sop_extraction(
@@ -293,6 +351,18 @@ def to_sop_extraction(
         Term(abbreviation=t.abbreviation, expansion=t.expansion, source=sr(t.page_number))
         for t in g.terms
     ]
+    sla_matrix_entries = [
+        SlaMatrixEntry(
+            activity=e.activity,
+            responsible_role=e.responsible_role,
+            initial_sla=e.initial_sla,
+            escalation_steps=[
+                SlaEscalationStep(role=step.role, sla=step.sla) for step in e.escalation_steps
+            ],
+            source=sr(e.page_number),
+        )
+        for e in g.sla_matrix_entries
+    ]
     revision_history = [
         RevisionHistoryEntry(
             serial_no=rh.serial_no, date=rh.date, revision_no=rh.revision_no, doc_no=rh.doc_no,
@@ -332,6 +402,7 @@ def to_sop_extraction(
         customer_requirements=customer_requirements,
         risks=risks,
         opportunities=opportunities,
+        sla_matrix_entries=sla_matrix_entries,
         page_headings=page_headings,
         terms=terms,
         revision_history=revision_history,

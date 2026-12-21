@@ -167,6 +167,18 @@ def load_extraction(session: Session, extraction: SopExtraction) -> LoadResult:
             )
         )
 
+    for e in extraction.sla_matrix_entries:
+        session.add(
+            m.SlaMatrixEntry(
+                document_version_id=version.id,
+                activity=e.activity,
+                responsible_role=e.responsible_role,
+                initial_sla=e.initial_sla,
+                escalation_steps=[step.model_dump() for step in e.escalation_steps],
+                page_number=e.source.page_number,
+            )
+        )
+
     for t in extraction.terms:
         session.add(
             m.Term(

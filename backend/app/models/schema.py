@@ -175,6 +175,38 @@ class OpportunityItem(BaseModel):
     source: SourceRegion
 
 
+class SlaEscalationStep(BaseModel):
+    """One rung of an SLA matrix row's escalation ladder, beyond the
+    initial responsible role — e.g. "+2 days -> Business Materials
+    Head", then "-> Business Head". Ordered list, not a fixed level
+    count: tables seen so far use 2 or 3 levels, and a generic ordered
+    list reads both without hardcoding either shape."""
+
+    role: str = Field(..., description='e.g. "Business Materials Head", "CEO"')
+    sla: Optional[str] = Field(
+        None, description='Time allowed before escalating to this role, as printed, e.g. "+2 days", '
+        "\"5\" (meaning 5 days, if that's how the column is written). None if the cell is blank/\"-\".",
+    )
+
+
+class SlaMatrixEntry(BaseModel):
+    """One row of a standalone SLA & Escalation Matrix table (the
+    `sla_matrix` page type) — distinct from an inline SLA/timing note
+    attached to a single workflow step (capture those as a SideNote or
+    within the step's own description instead). Confirmed live: this
+    table type was recognized during page classification but never had
+    anywhere to go, so the vision LLM would classify the page and then
+    silently drop every row on it."""
+
+    activity: str = Field(..., description='e.g. "Supplier capacity confirmation", "Active component shortage"')
+    responsible_role: Optional[str] = Field(None, description="Initial owner, before any escalation")
+    initial_sla: Optional[str] = Field(
+        None, description='Time allowed before the first escalation, as printed, e.g. "Within 7 working days"'
+    )
+    escalation_steps: list[SlaEscalationStep] = Field(default_factory=list)
+    source: SourceRegion
+
+
 class PageHeading(BaseModel):
     """A standalone heading/title printed on a page that applies to a
     whole table or section rather than one row within it — e.g. 'RISK AND
@@ -234,6 +266,7 @@ class SopExtraction(BaseModel):
     customer_requirements: list[CustomerRequirement] = Field(default_factory=list)
     risks: list[RiskItem] = Field(default_factory=list)
     opportunities: list[OpportunityItem] = Field(default_factory=list)
+    sla_matrix_entries: list[SlaMatrixEntry] = Field(default_factory=list)
     page_headings: list[PageHeading] = Field(default_factory=list)
     terms: list[Term] = Field(default_factory=list)
     revision_history: list[RevisionHistoryEntry] = Field(default_factory=list)

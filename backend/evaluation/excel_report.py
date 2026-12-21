@@ -214,21 +214,23 @@ def _write_dashboard(wb: Workbook, n_rows: int) -> None:
 
     ws["A4"] = "Overall scores (A)"
     ws["A4"].font = Font(name=_FONT_NAME, bold=True, size=12)
+    # Kept deliberately short: only the numbers worth a glance. Hit Rate@K
+    # and MRR are left off on purpose — close to meaningless in scoped
+    # mode (no real ranking there, see evaluation/README.md "Known
+    # limitations"); drill into RawResults directly if those are ever
+    # needed. Faithfulness/Answer Relevancy are left off too since they're
+    # blank whenever Ragas was skipped (AVERAGE of an all-blank range
+    # errors out, not just reads as 0).
     metrics_table = [
-        ("Context Precision (mean)", f"=AVERAGE({rng('context_precision')})"),
-        ("Context Recall (mean)", f"=AVERAGE({rng('context_recall')})"),
-        ("Hit Rate@K (mean)", f"=AVERAGE({rng('hit_at_k')})"),
-        ("MRR (mean)", f"=AVERAGE({rng('reciprocal_rank')})"),
         ("Answer Correctness (mean)", f"=AVERAGE({rng('answer_correctness')})"),
         ("Completeness (mean)", f"=AVERAGE({rng('completeness')})"),
-        ("Faithfulness (mean)", f"=AVERAGE({rng('faithfulness')})"),
-        ("Answer Relevancy (mean)", f"=AVERAGE({rng('answer_relevancy')})"),
+        ("Context Recall (mean)", f"=AVERAGE({rng('context_recall')})"),
+        ("Context Precision (mean)", f"=AVERAGE({rng('context_precision')})"),
         ("Citation Accuracy (mean)", f"=AVERAGE({rng('citation_accuracy')})"),
-        ("Total hallucinated claims", f"=SUM({rng('hallucinated_claims_count')})"),
+        ("Hallucination rate", f"=COUNTIF({rng('hallucinated_claims_count')},\">0\")/COUNTA({rng('question_type')})"),
         ("Unanswerable/ambiguous handled well", f"=COUNTIF({rng('handled_well')},TRUE)"),
         ("Total questions", f"=COUNTA({rng('question_type')})"),
         ("Total failures", f"=COUNTA({rng('failure_category')})"),
-        ("API error rate", f"=COUNTIF({rng('pipeline_error')},\"<>\")/COUNTA({rng('question_type')})"),
     ]
     start_row = 5
     for i, (label, formula) in enumerate(metrics_table):
@@ -288,12 +290,12 @@ def _write_dashboard(wb: Workbook, n_rows: int) -> None:
     # Performance table
     perf_header_row = fail_row_end + 3
     ws.cell(row=perf_header_row, column=1, value="Performance (Step 6)").font = Font(name=_FONT_NAME, bold=True, size=12)
+    # Retrieval/LLM latency split and tokens-per-query are left off the
+    # dashboard on purpose — secondary detail, not a glance-level number;
+    # still in RawResults for drill-down.
     perf_rows = [
         ("Response time, mean (s)", f"=AVERAGE({rng('total_time_s')})"),
         ("Response time, P95 (s)", f"=PERCENTILE({rng('total_time_s')},0.95)"),
-        ("Retrieval latency, mean (s)", f"=AVERAGE({rng('retrieval_time_s')})"),
-        ("LLM generation latency, mean (s)", f"=AVERAGE({rng('llm_time_s')})"),
-        ("Tokens per query, mean", f"=AVERAGE({rng('total_tokens')})"),
         ("Total cost (USD)", f"=SUM({rng('estimated_cost_usd')})"),
     ]
     for i, (label, formula) in enumerate(perf_rows):

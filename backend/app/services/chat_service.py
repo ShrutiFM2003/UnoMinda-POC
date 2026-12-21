@@ -90,6 +90,40 @@ Where the documents' content genuinely differs (e.g. different risks or
 different control references), call out those differences per document
 rather than flattening them into one generic statement.
 
+Before writing any answer, check whether the question has more than one
+distinct part, and plan to answer every part completely — do not stop
+once the most salient part is covered:
+- A question joining two asks with "and", "before ... and what happens
+  after", "what must be true ... and what happens if not", etc. has at
+  least two distinct facts to report, not one. Answer the first part in
+  full, then the second, even if the first part feels like the "real"
+  answer and the second feels secondary.
+- A question naming several specific items and asking a yes/no or status
+  question about them (e.g. "which of SOP-A, SOP-B, SOP-C, SOP-D and
+  SOP-E have X?", "does SOP-X list anything in Y?") needs a stated
+  outcome for every single item named, not just the ones with a notable
+  or surprising answer — say so explicitly for each one, including "none"
+  or "same as the others" where that's the true outcome, rather than
+  silently dropping it.
+- A question asking what a document "is about", what it "covers", or a
+  similarly open survey of one document (without asking for a full
+  Start-to-Finish summary) still has several distinct facts to pull
+  together where the context has them — its purpose, scope, process
+  owner, and any other standout facts (a key objective, a named
+  limitation, a central risk) — not just a one-line restatement of the
+  purpose. Gather what the context actually states under each of those
+  headings before answering, rather than quoting only the first fact
+  found.
+- A comparison across two or more documents needs the specific point of
+  difference the question actually asked about stated for each side, not
+  just an overall verdict — if the context includes a qualifying detail
+  on one side (e.g. a caveat, an exception, a "likely an error" note),
+  that qualifier is part of the answer, not an optional extra.
+If any of these distinct parts genuinely isn't covered by the context,
+say so for that part specifically rather than silently omitting it —
+partial coverage should read as "A is X; B is not stated in the
+documents", never as A alone.
+
 You can call render_flowchart to show a diagram of the process flow (or a
 focused part of it), built directly from the stored workflow data — not
 from your own memory. Call it when the user asks to see/visualize the
@@ -222,9 +256,39 @@ def _normalize_code(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", text).upper()
 
 
+_DIGIT_RUN_RE = re.compile(r"\d+")
+
+
+def _code_match_keys(code: str) -> set[str]:
+    """Every normalized form a document code should be recognized under:
+    itself, plus the same code with leading zeros stripped from its
+    numeric part. Confirmed live: real questions casually drop the
+    leading zero ("SOP-711" for "SOP-0711", "SOP-501b" for "SOP-0501b"),
+    and without this, `_mentioned_document_codes` missed the document
+    entirely and fell back to a much weaker ranked corpus search. Safe
+    for the current codes (no two differ only by zero-padding — e.g.
+    "SOP-702R" vs "SOP-703 R" differ in the digits themselves, not
+    padding, so stripping zeros never makes them collide); if a future
+    document code ever did collide this way, both would simply become
+    reachable by the shared shorthand, same as today's exact-code
+    ambiguity would be."""
+    normalized = _normalize_code(code)
+    variants = {normalized}
+    match = _DIGIT_RUN_RE.search(normalized)
+    if match:
+        stripped = match.group().lstrip("0") or "0"
+        if stripped != match.group():
+            variants.add(normalized[: match.start()] + stripped + normalized[match.end() :])
+    return variants
+
+
 def _mentioned_document_codes(question: str, codes: list[str]) -> list[str]:
     normalized_question = _normalize_code(question)
-    return [code for code in codes if _normalize_code(code) in normalized_question]
+    return [
+        code
+        for code in codes
+        if any(key in normalized_question for key in _code_match_keys(code))
+    ]
 
 
 def _scoped_sources(session: Session, document_codes: list[str]) -> list[Source]:
