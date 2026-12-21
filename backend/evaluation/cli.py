@@ -9,6 +9,7 @@ Usage:
     python -m evaluation.cli run [--run-id ID] [--limit N] [--resume]
     python -m evaluation.cli score --run-id ID [--skip-ragas] [--skip-judge]
     python -m evaluation.cli report --run-id ID
+    python -m evaluation.cli pydantic-report --run-id ID
     python -m evaluation.cli compare --baseline A --candidate B
     python -m evaluation.cli list-runs
 
@@ -45,6 +46,14 @@ def main(argv: list[str] | None = None) -> None:
     p_report = sub.add_parser("report", help="Step 7: build report.md + dashboard.html for a scored run.")
     p_report.add_argument("--run-id", required=True)
 
+    p_pyd = sub.add_parser(
+        "pydantic-report",
+        help="Build the validated Pydantic EvaluationReport (output_schema.py) for a scored run.",
+    )
+    p_pyd.add_argument("--run-id", required=True)
+    p_pyd.add_argument("--skip-md", action="store_true")
+    p_pyd.add_argument("--skip-xlsx", action="store_true")
+
     p_compare = sub.add_parser("compare", help="Step 8: diff two scored runs.")
     p_compare.add_argument("--baseline", required=True)
     p_compare.add_argument("--candidate", required=True)
@@ -79,6 +88,14 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "report":
         from evaluation.report import main as m
         m(["--run-id", args.run_id])
+    elif args.command == "pydantic-report":
+        from evaluation.output_builder import main as m
+        pyd_argv = ["--run-id", args.run_id]
+        if args.skip_md:
+            pyd_argv.append("--skip-md")
+        if args.skip_xlsx:
+            pyd_argv.append("--skip-xlsx")
+        m(pyd_argv)
     elif args.command == "compare":
         from evaluation.compare import main as m
         m(["--baseline", args.baseline, "--candidate", args.candidate])

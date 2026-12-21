@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import db_models as m
+from app.services import bm25_store_service
 from app.services.chunking_service import build_chunks
 from app.services.embeddings_service import embed_texts
 from app.models.schema import SopExtraction
@@ -61,5 +62,10 @@ def index_document_version(
             remove_vectors(index, removed_chunk_ids)
         add_vectors(index, [r.id for r in rows], vectors)
     save_index(index)
+
+    # Keyword (BM25) index has no incremental add/remove API — a full
+    # rebuild from Postgres is the simplest way to keep it from drifting
+    # out of sync with document_chunks; see bm25_store_service.py.
+    bm25_store_service.rebuild_and_save(session)
 
     return len(chunks)

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app.models import db_models as m
 from app.db import get_session
 from app.paths import UPLOAD_DIR
+from app.services import bm25_store_service
 from app.services.catalog_service import write_catalog
 from app.services.ingestion_worker_service import submit_ingestion_job
 from app.services.vector_store_service import load_index, remove_vectors, save_index
@@ -128,6 +129,13 @@ def delete_document(document_code: str) -> dict:
     if index is not None and chunk_ids:
         remove_vectors(index, chunk_ids)
         save_index(index)
+
+    if chunk_ids:
+        bm25_session = get_session()
+        try:
+            bm25_store_service.rebuild_and_save(bm25_session)
+        finally:
+            bm25_session.close()
 
     for filename in source_files:
         path = UPLOAD_DIR / filename

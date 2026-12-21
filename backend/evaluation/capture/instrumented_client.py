@@ -1,24 +1,36 @@
 """
 Step 2 instrumentation: times retrieval vs. generation and captures token
 usage for one call to `app.chat.answer_question`, WITHOUT editing any file
-under app/.
+under app/ (beyond the small, pure `_finalize_sources` passthrough seam
+chat_service.py itself defines for exactly this purpose — see its
+docstring).
 
-How: `app.chat` does `from app.services.embeddings_service import embed_query` etc., which
-binds those names into app.chat's own module namespace. Python resolves a
-bare name like `embed_query()` against that namespace at *call* time, not at
-import time — so reassigning `app.chat.embed_query` from here swaps in a
-timed wrapper for every call `answer_question` makes, and restoring it
-afterward leaves app.chat exactly as it was. No source file changes, no
-decorator added to app code, nothing persisted — this is pure in-memory
-monkey-patching for the duration of one `with capture():` block, scoped to
-this process only.
+How: `app.chat` does `from app.services.hybrid_search_service import
+hybrid_search` etc., which binds those names into app.chat's own module
+namespace. Python resolves a bare name like `hybrid_search()` against that
+namespace at *call* time, not at import time — so reassigning
+`app.chat.hybrid_search` from here swaps in a timed wrapper for every call
+`answer_question` makes, and restoring it afterward leaves app.chat exactly
+as it was. No source file changes, no decorator added to app code, nothing
+persisted — this is pure in-memory monkey-patching for the duration of one
+`with capture():` block, scoped to this process only.
 
 Instrumented:
-- app.chat.embed_query / app.chat.search / app.chat._fetch_sources /
-  app.chat._scoped_sources  -> retrieval_time_s, retrieved_sources (the
-  FULL retrieved set, before chat.py's own post-hoc citation filtering —
-  retrieval metrics must score what was actually retrieved, not just what
-  the model happened to cite).
+- app.chat.hybrid_search / app.chat._fetch_sources / app.chat._scoped_sources /
+  app.chat._scoped_sources_ranked / app.chat._workflow_sources /
+  app.chat._top_hit_document_version -> retrieval_time_s (summed across
+  whichever subset of these one question's branch actually calls — a
+  workflow question's structured-retrieval helpers plus its normal
+  retrieval path both count).
+- app.chat._finalize_sources -> retrieved_sources (the FULL final retrieved
+  set, workflow blocks included, before chat.py's own post-hoc citation
+  filtering — retrieval metrics must score what was actually retrieved,
+  not just what the model happened to cite) and retrieval_mode ("scoped" |
+  "corpus"). This is the one place chat_service.py itself always funnels
+  the complete, merged source list through, regardless of which branch
+  (scoped dump / ranked-scoped / corpus / workflow-prefixed) built it —
+  recording anywhere earlier would only ever see one branch's partial
+  contribution.
 - app.chat.get_client()'s returned client -> llm_time_s, prompt/completion/
   total tokens, llm_calls (tool round-trips count separately).
 - app.embeddings.get_client()'s returned client -> embedding token usage.
@@ -80,14 +92,34 @@ def _record_sources(result, mode: str) -> None:
     ]
 
 
-def _timed(fn, mode: str | None = None, record: bool = False):
+def _timed(fn):
+    """Accumulates retrieval_time_s only — for a retrieval helper whose
+    result isn't itself the final, complete source list (several of these
+    can run during one answer_question() call, e.g. a workflow lookup plus
+    the normal retrieval path; time from each adds up, nothing is recorded
+    as the sources list from here)."""
+
     def wrapper(*args, **kwargs):
         t0 = time.perf_counter()
         result = fn(*args, **kwargs)
         if _active is not None:
             _active.retrieval_time_s += time.perf_counter() - t0
-            if record:
-                _record_sources(result, mode)
+        return result
+
+    return wrapper
+
+
+def _timed_finalize(fn):
+    """Wraps app.chat._finalize_sources specifically — the one point where
+    chat_service.py always funnels the complete, final (sources, mode) for
+    a question, regardless of which branch built that list."""
+
+    def wrapper(sources, mode):
+        t0 = time.perf_counter()
+        result = fn(sources, mode)
+        if _active is not None:
+            _active.retrieval_time_s += time.perf_counter() - t0
+            _record_sources(result, mode)
         return result
 
     return wrapper
@@ -166,29 +198,27 @@ def capture():
     metrics = CaptureMetrics()
     _active = metrics
 
-    originals = {
-        "embed_query": app_chat.embed_query,
-        "search": app_chat.search,
-        "_fetch_sources": app_chat._fetch_sources,
-        "_scoped_sources": app_chat._scoped_sources,
-        "get_client": app_chat.get_client,
-    }
+    _timed_names = (
+        "hybrid_search", "_fetch_sources", "_scoped_sources",
+        "_scoped_sources_ranked", "_workflow_sources", "_top_hit_document_version",
+    )
+    originals = {name: getattr(app_chat, name) for name in _timed_names}
+    originals["_finalize_sources"] = app_chat._finalize_sources
+    originals["get_client"] = app_chat.get_client
     embeddings_original_get_client = app_embeddings.get_client
 
-    app_chat.embed_query = _timed(originals["embed_query"])
-    app_chat.search = _timed(originals["search"])
-    app_chat._fetch_sources = _timed(originals["_fetch_sources"], mode="corpus", record=True)
-    app_chat._scoped_sources = _timed(originals["_scoped_sources"], mode="scoped", record=True)
+    for name in _timed_names:
+        setattr(app_chat, name, _timed(originals[name]))
+    app_chat._finalize_sources = _timed_finalize(originals["_finalize_sources"])
     app_chat.get_client = lambda: _ChatClientProxy(originals["get_client"]())
     app_embeddings.get_client = lambda: _EmbeddingClientProxy(embeddings_original_get_client())
 
     try:
         yield metrics
     finally:
-        app_chat.embed_query = originals["embed_query"]
-        app_chat.search = originals["search"]
-        app_chat._fetch_sources = originals["_fetch_sources"]
-        app_chat._scoped_sources = originals["_scoped_sources"]
+        for name in _timed_names:
+            setattr(app_chat, name, originals[name])
+        app_chat._finalize_sources = originals["_finalize_sources"]
         app_chat.get_client = originals["get_client"]
         app_embeddings.get_client = embeddings_original_get_client
         _active = None

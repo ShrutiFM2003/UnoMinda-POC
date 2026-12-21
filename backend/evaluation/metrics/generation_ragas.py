@@ -97,6 +97,15 @@ async def _score_one_async(record: dict, faithfulness_metric, relevancy_metric) 
         return RagasScoreRow(qid, qtype, applicable=False, note=f"ragas scoring failed: {type(exc).__name__}: {exc}")
 
 
+# A fully sequential `await` loop over ~450 questions (each needing a
+# faithfulness LLM call AND an answer-relevancy LLM+embedding call) measured
+# well over an hour wall-clock with zero progress visibility in between —
+# bounded concurrency here cuts that dramatically while still capping
+# how many requests hit Azure OpenAI at once (unbounded gather() risked
+# 429s steamrolling the whole batch instead of a few individual rows).
+_MAX_CONCURRENCY = 16
+
+
 def score_all(records: list[dict]) -> list[RagasScoreRow]:
     from ragas.metrics.collections import AnswerRelevancy, Faithfulness
 
@@ -106,7 +115,13 @@ def score_all(records: list[dict]) -> list[RagasScoreRow]:
     relevancy_metric = AnswerRelevancy(llm=llm, embeddings=embeddings)
 
     async def _run_all():
-        return [await _score_one_async(r, faithfulness_metric, relevancy_metric) for r in records]
+        semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
+
+        async def _bounded(record: dict) -> RagasScoreRow:
+            async with semaphore:
+                return await _score_one_async(record, faithfulness_metric, relevancy_metric)
+
+        return await asyncio.gather(*(_bounded(r) for r in records))
 
     return asyncio.run(_run_all())
 

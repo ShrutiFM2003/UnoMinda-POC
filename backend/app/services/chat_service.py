@@ -19,11 +19,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import db_models as m
+from app.services import bm25_store_service, workflow_context_service as wf
 from app.services.catalog_service import build_catalog_markdown
-from app.services.embeddings_service import embed_query
 from app.services.flowchart_service import build_mermaid
+from app.services.hybrid_search_service import hybrid_search
 from app.llm_config import get_client, get_settings
-from app.services.vector_store_service import load_index, search
+from app.services.vector_store_service import load_index
 
 SYSTEM_PROMPT = """\
 You are an SOP assistant. Answer the question using ONLY the numbered
@@ -150,6 +151,34 @@ MAX_TOOL_ROUNDS = 3
 # gets that document's full chunk set instead, since a summary needs the
 # whole thing, not just the top matches.
 CORPUS_SEARCH_TOP_K = 40
+
+# Bound on how many hybrid-ranked chunks go into the prompt for a
+# document-scoped question that is NOT a whole-document summary/overview
+# request (see _is_whole_document_request) and not a workflow-sequence
+# question (see workflow_context_service.is_workflow_question, which gets
+# the structured step list instead). Smaller than CORPUS_SEARCH_TOP_K since
+# one document has far fewer chunks than the whole corpus — ranking was
+# previously entirely absent for scoped questions (_scoped_sources returned
+# every chunk unordered), which left scoped-mode Hit Rate@5/MRR close to
+# meaningless (see evaluation/README.md "Known limitations").
+SCOPED_SEARCH_TOP_K = 15
+
+# Phrases indicating the user wants the whole named document covered (every
+# step/risk/term indexed for it), not just the parts most relevant to a
+# narrow question — matches the language SYSTEM_PROMPT above already uses
+# for this case. These questions keep getting the full, unranked
+# _scoped_sources() dump; only narrower scoped questions are now ranked.
+_WHOLE_DOCUMENT_PHRASES = (
+    "summarize", "summary", "overview", "walkthrough", "walk through",
+    "walk me through", "explain the whole", "explain the entire",
+    "describe the whole", "describe the entire", "entire document",
+    "whole document", "full document",
+)
+
+
+def _is_whole_document_request(question: str) -> bool:
+    lower = (question or "").lower()
+    return any(phrase in lower for phrase in _WHOLE_DOCUMENT_PHRASES)
 
 # "heading" chunks (section banner titles like "RISK AND OPPORTUNITY
 # ASSESSMENT (Reviewed once in 12 months)") are excluded from the
@@ -291,18 +320,98 @@ def _mentioned_document_codes(question: str, codes: list[str]) -> list[str]:
     ]
 
 
+def _latest_version(session: Session, code: str) -> m.DocumentVersion | None:
+    document = session.scalar(select(m.Document).where(m.Document.code == code))
+    if document is None or not document.versions:
+        return None
+    return max(document.versions, key=lambda v: v.created_at)
+
+
 def _scoped_sources(session: Session, document_codes: list[str]) -> list[Source]:
     """Every chunk of each named document's latest (most recently loaded)
     revision — bypasses semantic ranking entirely, so a "summarize this
     document" question gets the whole document, not just its top matches."""
     sources: list[Source] = []
     for code in document_codes:
-        document = session.scalar(select(m.Document).where(m.Document.code == code))
-        if document is None or not document.versions:
+        latest = _latest_version(session, code)
+        if latest is None:
             continue
-        latest = max(document.versions, key=lambda v: v.created_at)
         for chunk in latest.chunks:
             sources.append(_source_from_chunk(chunk, score=1.0))
+    return sources
+
+
+def _scoped_sources_ranked(
+    session: Session,
+    index,
+    bm25_index,
+    document_codes: list[str],
+    question: str,
+    limit: int = SCOPED_SEARCH_TOP_K,
+) -> list[Source]:
+    """Like _scoped_sources, but ranks each named document's own chunks by
+    relevance to the question (hybrid vector+BM25 search restricted to that
+    document's chunk ids) instead of returning every chunk unordered — see
+    SCOPED_SEARCH_TOP_K."""
+    sources: list[Source] = []
+    for code in document_codes:
+        latest = _latest_version(session, code)
+        if latest is None:
+            continue
+        candidate_ids = {c.id for c in latest.chunks}
+        if not candidate_ids:
+            continue
+        hits = hybrid_search(index, bm25_index, question, top_k=limit, candidate_chunk_ids=candidate_ids)
+        sources.extend(_fetch_sources(session, hits))
+    return sources
+
+
+def _workflow_sources(version: m.DocumentVersion) -> list[Source]:
+    """The complete, correctly-ordered step sequence for one document
+    version's workflow, as its own citeable Source blocks — see
+    workflow_context_service.build_workflow_context. Empty if this document
+    has no extracted workflow (e.g. a non-process SOP) or no workflow
+    question was asked."""
+    if version.workflow is None:
+        return []
+    blocks = wf.build_workflow_context(version.workflow)
+    return [
+        Source(
+            document_code=version.document.code,
+            revision_number=version.revision_number,
+            chunk_type="step",
+            step_number=b.step_number,
+            page_number=b.page_number,
+            text=b.text,
+            score=1.0,
+        )
+        for b in blocks
+    ]
+
+
+def _top_hit_document_version(
+    session: Session, index, bm25_index, question: str
+) -> m.DocumentVersion | None:
+    """Best-guess target document for a workflow question that names no
+    document explicitly (e.g. "what are the steps to escalate a risk") —
+    the document holding the single highest-ranked hybrid-search hit."""
+    hits = hybrid_search(index, bm25_index, question, top_k=1)
+    if not hits:
+        return None
+    chunk_id, _score = hits[0]
+    chunk = session.get(m.DocumentChunk, chunk_id)
+    return chunk.document_version if chunk is not None else None
+
+
+def _finalize_sources(sources: list[Source], mode: str) -> list[Source]:
+    """The single point where one question's complete, final retrieved-set
+    and retrieval mode ("scoped" | "corpus") are both known together — after
+    workflow blocks (if any) are merged in, before context/prompt building.
+    A pure passthrough in production; exists as a stable seam for
+    evaluation/capture/instrumented_client.py to record from, since the
+    source list is otherwise assembled from different branches/helpers
+    depending on the question (scoped dump vs. ranked-scoped vs. corpus,
+    each optionally preceded by a structured workflow block)."""
     return sources
 
 
@@ -405,21 +514,45 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
             recent_mentioned = _mentioned_document_codes(recent_text, known_codes)
             if len(recent_mentioned) == 1:
                 mentioned = recent_mentioned
+        bm25_index = bm25_store_service.load_bm25_index()
+        is_workflow_q = wf.is_workflow_question(question)
+        workflow_sources: list[Source] = []
+
         if mentioned:
-            # Named document(s): fetch their entire chunk set directly,
-            # since a summary/overview needs the whole document, not just
-            # whatever a semantic search ranks highest.
-            sources = _scoped_sources(session, mentioned)
+            if is_workflow_q:
+                for code in mentioned:
+                    latest = _latest_version(session, code)
+                    if latest is not None:
+                        workflow_sources.extend(_workflow_sources(latest))
+            if _is_whole_document_request(question):
+                # Genuine whole-document request: fetch the entire chunk
+                # set directly, since a summary needs everything indexed
+                # for it, not just the top matches for this one question.
+                sources = _scoped_sources(session, mentioned)
+            else:
+                # A narrower scoped question: rank this document's own
+                # chunks instead of handing the model every chunk unordered
+                # (see SCOPED_SEARCH_TOP_K).
+                sources = _scoped_sources_ranked(session, index, bm25_index, mentioned, question)
         else:
-            # No document named: rank across the whole corpus, bounded to
-            # CORPUS_SEARCH_TOP_K so prompt size stays independent of how
-            # many documents are indexed in total.
-            query_vector = embed_query(question)
-            overfetch_k = min(index.ntotal, CORPUS_SEARCH_TOP_K * _HEADING_OVERFETCH_MULTIPLIER)
-            hits = search(index, query_vector, top_k=overfetch_k)
+            if is_workflow_q:
+                top_version = _top_hit_document_version(session, index, bm25_index, question)
+                if top_version is not None:
+                    workflow_sources = _workflow_sources(top_version)
+            # No document named: rank across the whole corpus (hybrid
+            # vector+BM25), bounded to CORPUS_SEARCH_TOP_K so prompt size
+            # stays independent of how many documents are indexed in total.
+            hits = hybrid_search(index, bm25_index, question, top_k=CORPUS_SEARCH_TOP_K * _HEADING_OVERFETCH_MULTIPLIER)
             sources = _fetch_sources(
                 session, hits, exclude_headings=True, limit=CORPUS_SEARCH_TOP_K
             )
+
+        # Workflow blocks go first: one authoritative, correctly-ordered
+        # unit the model can transcribe directly for a step-sequence
+        # question, ahead of (not instead of) the normally retrieved
+        # chunks, so a question combining a workflow ask with something
+        # else ("list the steps and the related risks") still gets both.
+        sources = _finalize_sources(workflow_sources + sources, "scoped" if mentioned else "corpus")
         document_index = build_catalog_markdown(session)
     finally:
         session.close()
