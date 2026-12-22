@@ -11,11 +11,23 @@ recomputes those, to keep the two kept visibly separate per guideline #7
 correctness").
 
 Citation Accuracy is scored DETERMINISTICALLY, not by LLM judge: every
-inline citation in the generated answer is parsed with the exact same
-regex app.chat._cited_keys uses, then checked against what was actually
-retrieved for that question. A citation is "accurate" only if its
-(document_code, page_number) really was retrieved — no judgment call
-involved, so this check is exact and reproducible.
+inline citation in the generated answer is parsed, then checked against
+what was actually retrieved for that question. A citation is "accurate"
+only if its (document_code, page_number) really was retrieved, and if it
+also names a step number, that step matches a retrieved source for that
+page too (when this dataset tracks step numbers for that page at all) —
+no judgment call involved, so this check is exact and reproducible.
+
+Citations are parsed per parenthetical group, not per single
+(step, page) pair: a dense answer can write several citations sharing one
+document/revision inside one parenthetical, e.g. "(SOP-0705 rev09, step 1,
+p.1; step 2, p.1; step 3, p.1)" — each "step N, p.M" segment inside is its
+own citation to check. Confirmed live: an earlier version of this parser
+only matched a citation ending exactly at its parenthetical's own closing
+paren, so a 55-citation answer written in this grouped style scored
+n_citations=1 (only the one citation that happened to stand alone),
+making citation_accuracy look perfect while in fact verifying almost none
+of what was cited.
 
 One real LLM call happens per question here (not several) — a single
 structured-JSON judge prompt covers correctness + completeness +
@@ -28,41 +40,76 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from evaluation import config
 
-# Same shape app.chat._CITATION_RE matches, kept independently here (the eval
-# package never imports private regexes from app/) — e.g.
-# "(SOP-0719 rev04, step 5, p.1)" or "(SOP-0501b rev04, p.5)".
-_CITATION_RE = re.compile(
-    r"\(([A-Za-z0-9][A-Za-z0-9\- ]*?)\s+rev([\w.]+)(?:,\s*step\s*(\d+))?,\s*p\.(\d+)\)"
-)
+# Every parenthetical that looks like a citation group — e.g.
+# "(SOP-0719 rev04, step 5, p.1)" or
+# "(SOP-0705 rev09, step 1, p.1; step 2, p.1; step 3, p.1)". Non-citation
+# parentheticals (asides, examples) simply fail _CITATION_PREFIX_RE below
+# and are skipped.
+_CITATION_PAREN_RE = re.compile(r"\(([^()]+)\)")
+_CITATION_PREFIX_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9\- ]*?)\s+rev([\w.]+)\s*,\s*(.+)$")
+_CITATION_SEGMENT_RE = re.compile(r"(?:step\s*(\d+)\s*,\s*)?p\.(\d+)")
 
 _MAX_CONTEXT_CHARS = 60000
 
 
-def _parse_citations(answer: str) -> list[tuple[str, int]]:
-    return [(code.strip(), int(page)) for code, _rev, _step, page in _CITATION_RE.findall(answer or "")]
+def _parse_citations(answer: str) -> list[tuple[str, int | None, int]]:
+    """(document_code, step_number_or_None, page_number) for every citation
+    in the answer, including every "step N, p.M" segment inside a
+    semicolon-grouped citation sharing one doc/rev prefix (see module
+    docstring)."""
+    out: list[tuple[str, int | None, int]] = []
+    for paren in _CITATION_PAREN_RE.findall(answer or ""):
+        prefix_match = _CITATION_PREFIX_RE.match(paren)
+        if not prefix_match:
+            continue
+        code, _rev, rest = prefix_match.groups()
+        for step, page in _CITATION_SEGMENT_RE.findall(rest):
+            out.append((code.strip(), int(step) if step else None, int(page)))
+    return out
 
 
 def citation_accuracy(record: dict) -> dict:
     """Deterministic: fraction of inline citations in the generated answer
-    that match a (document_code, page_number) pair actually present in the
-    full retrieved set for this question."""
+    that match a retrieved source for this question — (document_code,
+    page_number) must have been retrieved, and a cited step number must
+    match a retrieved source's step_number for that same page whenever
+    this dataset tracks step numbers for that page at all (left unchecked
+    when it doesn't, so non-step content isn't penalized for a distinction
+    it doesn't carry)."""
     answer = record.get("generated_answer") or ""
     citations = _parse_citations(answer)
     if not citations:
         return {"n_citations": 0, "n_accurate": 0, "accuracy": None, "bad_citations": []}
 
-    retrieved_keys = {(s["document_code"], s["page_number"]) for s in record.get("retrieved_sources", [])}
-    bad = [c for c in citations if c not in retrieved_keys]
+    retrieved = record.get("retrieved_sources", [])
+    retrieved_keys = {(s["document_code"], s["page_number"]) for s in retrieved}
+    retrieved_steps: dict[tuple[str, int], set[int]] = {}
+    for s in retrieved:
+        if s.get("step_number") is not None:
+            key = (s["document_code"], s["page_number"])
+            retrieved_steps.setdefault(key, set()).add(s["step_number"])
+
+    bad = []
+    n_accurate = 0
+    for code, step, page in citations:
+        key = (code, page)
+        known_steps = retrieved_steps.get(key)
+        if key not in retrieved_keys or (step is not None and known_steps and step not in known_steps):
+            bad.append((code, step, page))
+        else:
+            n_accurate += 1
+
     n = len(citations)
     return {
         "n_citations": n,
-        "n_accurate": n - len(bad),
-        "accuracy": (n - len(bad)) / n,
-        "bad_citations": [{"document_code": d, "page_number": p} for d, p in bad],
+        "n_accurate": n_accurate,
+        "accuracy": n_accurate / n,
+        "bad_citations": [{"document_code": d, "step_number": s, "page_number": p} for d, s, p in bad],
     }
 
 
@@ -94,15 +141,29 @@ Scoring guidance:
   for an answer that is correct as far as it goes but stops early.
 - hallucinated_claims: an empty list in the common case where the answer
   has no unsupported claims. Only add an entry when the generated answer
-  states a SPECIFIC fact, number, date, or name that the ground truth and
-  retrieved context do NOT support — phrase each entry as a short
-  standalone description of the unsupported claim (e.g. "states the
+  AFFIRMATIVELY STATES a SPECIFIC fact, number, date, or name that the
+  ground truth and retrieved context do NOT support — phrase each entry as
+  a short standalone description of the unsupported claim (e.g. "states the
   retention period is 5 years; ground truth says 3 years"), not a verbatim
   quoted sentence from the answer. Never list: the answer's inline source
   citations themselves (text like "(SOP-0501b rev04, step 2, p.1)" is a
   citation, not a claim); a correct restatement or correct inference
   phrased differently from the ground truth; or the answer's own prose
   summarizing what a document covers when that summary is accurate.
+- hallucinated_claims is strictly about content the answer ADDS, never
+  content it OMITS. A fact the ground truth includes but the generated
+  answer leaves out is a completeness problem, already captured by the
+  completeness score and completeness_reasoning — do not also add an
+  entry like "omits X" or "misses the Y risk" to hallucinated_claims; that
+  double-penalizes one gap as two different failures and makes the
+  hallucination rate measure incompleteness instead of fabrication. Ask
+  yourself, for each candidate entry: "did the answer say something, or
+  fail to say something?" — only the former belongs here.
+- Likewise, an answer that says "I could not find X" when X is in fact
+  present in the retrieved context IS a hallucinated claim (a false claim
+  of absence is still an affirmative, unsupported statement) — list it as
+  one, e.g. "falsely states the annexure number could not be found; it is
+  present in the retrieved context."
 - Never let a well-formatted, confident-sounding answer substitute for
   actually checking its claims against the ground truth.
 """
@@ -218,8 +279,21 @@ def score_record(record: dict) -> GenerationScoreRow:
     )
 
 
+_MAX_CONCURRENCY = 12
+
+
 def score_all(records: list[dict]) -> list[GenerationScoreRow]:
-    return [score_record(r) for r in records]
+    """Each record's one judge call (judge_generation) is an independent,
+    synchronous, blocking HTTP request with its own client instance — a
+    plain sequential loop over 450+ records measured as a major, avoidable
+    chunk of total scoring time with zero benefit (nothing here shares
+    state across records). Bounded thread-pool concurrency cuts that
+    wall-clock time while still capping how many requests hit Azure OpenAI
+    at once, same rationale as generation_ragas.py's asyncio bound."""
+    if len(records) <= 1:
+        return [score_record(r) for r in records]
+    with ThreadPoolExecutor(max_workers=_MAX_CONCURRENCY) as pool:
+        return list(pool.map(score_record, records))
 
 
 def aggregate(rows: list[GenerationScoreRow]) -> dict:

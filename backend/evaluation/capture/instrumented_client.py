@@ -38,8 +38,10 @@ Instrumented:
 
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from app.services import chat_service as app_chat
@@ -71,10 +73,11 @@ class CaptureMetrics:
     used_flowchart_tool: bool = False
 
 
-_active: CaptureMetrics | None = None
+_active_var: ContextVar["CaptureMetrics | None"] = ContextVar("_active", default=None)
 
 
 def _record_sources(result, mode: str) -> None:
+    _active = _active_var.get()
     if _active is None:
         return
     _active.retrieval_mode = mode
@@ -102,8 +105,9 @@ def _timed(fn):
     def wrapper(*args, **kwargs):
         t0 = time.perf_counter()
         result = fn(*args, **kwargs)
-        if _active is not None:
-            _active.retrieval_time_s += time.perf_counter() - t0
+        active = _active_var.get()
+        if active is not None:
+            active.retrieval_time_s += time.perf_counter() - t0
         return result
 
     return wrapper
@@ -117,8 +121,9 @@ def _timed_finalize(fn):
     def wrapper(sources, mode):
         t0 = time.perf_counter()
         result = fn(sources, mode)
-        if _active is not None:
-            _active.retrieval_time_s += time.perf_counter() - t0
+        active = _active_var.get()
+        if active is not None:
+            active.retrieval_time_s += time.perf_counter() - t0
             _record_sources(result, mode)
         return result
 
@@ -133,17 +138,18 @@ class _WrappedCompletions:
         t0 = time.perf_counter()
         response = self._real.create(*args, **kwargs)
         elapsed = time.perf_counter() - t0
-        if _active is not None:
-            _active.llm_time_s += elapsed
-            _active.llm_calls += 1
+        active = _active_var.get()
+        if active is not None:
+            active.llm_time_s += elapsed
+            active.llm_calls += 1
             usage = getattr(response, "usage", None)
             if usage is not None:
-                _active.prompt_tokens += getattr(usage, "prompt_tokens", 0) or 0
-                _active.completion_tokens += getattr(usage, "completion_tokens", 0) or 0
-                _active.total_tokens += getattr(usage, "total_tokens", 0) or 0
+                active.prompt_tokens += getattr(usage, "prompt_tokens", 0) or 0
+                active.completion_tokens += getattr(usage, "completion_tokens", 0) or 0
+                active.total_tokens += getattr(usage, "total_tokens", 0) or 0
             message = response.choices[0].message if response.choices else None
             if message is not None and getattr(message, "tool_calls", None):
-                _active.used_flowchart_tool = True
+                active.used_flowchart_tool = True
         return response
 
 
@@ -154,9 +160,10 @@ class _WrappedEmbeddings:
     def create(self, *args, **kwargs):
         response = self._real.create(*args, **kwargs)
         usage = getattr(response, "usage", None)
-        if _active is not None and usage is not None:
-            _active.embedding_tokens += getattr(usage, "total_tokens", 0) or 0
-            _active.total_tokens += getattr(usage, "total_tokens", 0) or 0
+        active = _active_var.get()
+        if active is not None and usage is not None:
+            active.embedding_tokens += getattr(usage, "total_tokens", 0) or 0
+            active.total_tokens += getattr(usage, "total_tokens", 0) or 0
         return response
 
 
@@ -182,6 +189,47 @@ class _EmbeddingClientProxy:
         return getattr(self._real_client, name)
 
 
+_TIMED_NAMES = (
+    "hybrid_search", "_fetch_sources", "_scoped_sources",
+    "_scoped_sources_ranked", "_workflow_sources", "_top_hit_document_version",
+)
+
+# Guards _patch_refcount and the one-time patch/restore below, so concurrent
+# capture() calls (run_rag.py --concurrency > 1 runs several questions in
+# parallel via a thread pool) apply the monkey-patch exactly once and only
+# restore the real functions once the LAST concurrent capture() exits —
+# patching/restoring per-call like the single-threaded version used to would
+# let one thread's `finally` restore the originals while another thread's
+# `with capture():` block is still mid-flight, losing its instrumentation.
+_patch_lock = threading.Lock()
+_patch_refcount = 0
+_originals: dict[str, object] = {}
+_embeddings_original_get_client = None
+
+
+def _apply_patches() -> None:
+    global _embeddings_original_get_client
+    _originals.update({name: getattr(app_chat, name) for name in _TIMED_NAMES})
+    _originals["_finalize_sources"] = app_chat._finalize_sources
+    _originals["get_client"] = app_chat.get_client
+    _embeddings_original_get_client = app_embeddings.get_client
+
+    for name in _TIMED_NAMES:
+        setattr(app_chat, name, _timed(_originals[name]))
+    app_chat._finalize_sources = _timed_finalize(_originals["_finalize_sources"])
+    app_chat.get_client = lambda: _ChatClientProxy(_originals["get_client"]())
+    app_embeddings.get_client = lambda: _EmbeddingClientProxy(_embeddings_original_get_client())
+
+
+def _restore_patches() -> None:
+    for name in _TIMED_NAMES:
+        setattr(app_chat, name, _originals[name])
+    app_chat._finalize_sources = _originals["_finalize_sources"]
+    app_chat.get_client = _originals["get_client"]
+    app_embeddings.get_client = _embeddings_original_get_client
+    _originals.clear()
+
+
 @contextmanager
 def capture():
     """Usage:
@@ -193,32 +241,30 @@ def capture():
             result = answer_question(question)
         # metrics.retrieval_time_s, metrics.llm_time_s, metrics.total_tokens,
         # metrics.retrieved_sources, ... are now populated for that one call.
+
+    Thread-safe: concurrent `with capture():` blocks (e.g. several questions
+    run at once via a thread pool) each get their own CaptureMetrics, isolated
+    through a ContextVar rather than a shared global — a thread pool task
+    carries its own copy of the context, so one task's `_active_var.set()`
+    never leaks into another's. The actual monkey-patch of app.chat/
+    app.embeddings is applied once (reference-counted) regardless of how many
+    capture() blocks are concurrently open, since the patched functions
+    themselves already dispatch per-call through the ContextVar.
     """
-    global _active
+    global _patch_refcount
     metrics = CaptureMetrics()
-    _active = metrics
+    token = _active_var.set(metrics)
 
-    _timed_names = (
-        "hybrid_search", "_fetch_sources", "_scoped_sources",
-        "_scoped_sources_ranked", "_workflow_sources", "_top_hit_document_version",
-    )
-    originals = {name: getattr(app_chat, name) for name in _timed_names}
-    originals["_finalize_sources"] = app_chat._finalize_sources
-    originals["get_client"] = app_chat.get_client
-    embeddings_original_get_client = app_embeddings.get_client
-
-    for name in _timed_names:
-        setattr(app_chat, name, _timed(originals[name]))
-    app_chat._finalize_sources = _timed_finalize(originals["_finalize_sources"])
-    app_chat.get_client = lambda: _ChatClientProxy(originals["get_client"]())
-    app_embeddings.get_client = lambda: _EmbeddingClientProxy(embeddings_original_get_client())
+    with _patch_lock:
+        if _patch_refcount == 0:
+            _apply_patches()
+        _patch_refcount += 1
 
     try:
         yield metrics
     finally:
-        for name in _timed_names:
-            setattr(app_chat, name, originals[name])
-        app_chat._finalize_sources = originals["_finalize_sources"]
-        app_chat.get_client = originals["get_client"]
-        app_embeddings.get_client = embeddings_original_get_client
-        _active = None
+        with _patch_lock:
+            _patch_refcount -= 1
+            if _patch_refcount == 0:
+                _restore_patches()
+        _active_var.reset(token)

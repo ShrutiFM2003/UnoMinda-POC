@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--resume", action="store_true")
     p_run.add_argument("--limit", type=int, default=None)
     p_run.add_argument("--question-ids", default=None)
+    p_run.add_argument("--dataset-path", default=None, help="Use an alternate dataset JSON file.")
+    p_run.add_argument("--concurrency", type=int, default=1, help="Run N questions concurrently.")
 
     p_score = sub.add_parser("score", help="Steps 3/4/6/7(C): score a captured run.")
     p_score.add_argument("--run-id", required=True)
@@ -76,6 +78,10 @@ def main(argv: list[str] | None = None) -> None:
             run_argv += ["--limit", str(args.limit)]
         if args.question_ids:
             run_argv += ["--question-ids", args.question_ids]
+        if args.dataset_path:
+            run_argv += ["--dataset-path", args.dataset_path]
+        if args.concurrency:
+            run_argv += ["--concurrency", str(args.concurrency)]
         m(run_argv)
     elif args.command == "score":
         from evaluation.runner import main as m

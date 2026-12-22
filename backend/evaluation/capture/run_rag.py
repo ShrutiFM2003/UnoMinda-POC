@@ -14,6 +14,8 @@ Usage:
     python -m evaluation.capture.run_rag --limit 10           # smoke test
     python -m evaluation.capture.run_rag --run-id run_20261218_153000 --resume
     python -m evaluation.capture.run_rag --question-ids Q001,Q055,Q060
+    python -m evaluation.capture.run_rag --dataset-path evaluation/dataset/questions_optimized.json
+    python -m evaluation.capture.run_rag --concurrency 8      # overlap live RAG calls
 
 Output (one directory per run, so Step 8 regression testing can compare
 across runs later):
@@ -31,7 +33,9 @@ import argparse
 import hashlib
 import json
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,8 +64,8 @@ def _dataset_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
-def _load_dataset() -> list[dict]:
-    with open(config.DATASET_PATH, encoding="utf-8") as f:
+def _load_dataset(dataset_path: Path) -> list[dict]:
+    with open(dataset_path, encoding="utf-8") as f:
         data = json.load(f)
     return data["questions"]
 
@@ -177,6 +181,22 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="Comma-separated question_id list to run instead of the whole dataset.",
     )
+    parser.add_argument(
+        "--dataset-path",
+        default=None,
+        help="Alternate dataset JSON file (same EvalQuestion/EvalDataset schema) to run "
+        "instead of evaluation/dataset/questions.json, e.g. the optimized ~60-question "
+        "subset. questions.json itself is never written to by this script either way.",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Run this many questions against the real RAG pipeline at once (threads). "
+        "1 (default) is fully sequential, matching the original behavior exactly. "
+        "capture() is thread-safe (see instrumented_client.py) so results are not "
+        "cross-contaminated between concurrently-running questions.",
+    )
     args = parser.parse_args(argv)
 
     run_id = _run_id(args.run_id)
@@ -185,7 +205,8 @@ def main(argv: list[str] | None = None) -> None:
     results_path = run_dir / "raw_results.jsonl"
     metadata_path = run_dir / "run_metadata.json"
 
-    questions = _load_dataset()
+    dataset_path = Path(args.dataset_path) if args.dataset_path else config.DATASET_PATH
+    questions = _load_dataset(dataset_path)
     if args.question_ids:
         wanted = set(args.question_ids.split(","))
         questions = [q for q in questions if q["question_id"] in wanted]
@@ -199,8 +220,8 @@ def main(argv: list[str] | None = None) -> None:
     metadata = {
         "run_id": run_id,
         "started_at": _utc_now_iso(),
-        "dataset_path": str(config.DATASET_PATH),
-        "dataset_sha256_16": _dataset_sha256(config.DATASET_PATH),
+        "dataset_path": str(dataset_path),
+        "dataset_sha256_16": _dataset_sha256(dataset_path),
         "dataset_question_count": len(questions),
         "planned_this_invocation": len(to_run),
         "skipped_already_done": len(skip),
@@ -218,19 +239,39 @@ def main(argv: list[str] | None = None) -> None:
           f"({len(skip)} already done, skipped)", file=sys.stderr)
 
     error_count = 0
-    with open(results_path, "a", encoding="utf-8") as out:
-        for i, q in enumerate(to_run, start=1):
-            record = _run_one(q)
+    write_lock = threading.Lock()
+    done_count = 0
+
+    def _run_and_write(q: dict, out) -> None:
+        nonlocal error_count, done_count
+        record = _run_one(q)
+        with write_lock:
+            done_count += 1
             if record["error"]:
                 error_count += 1
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
             status = "ERROR" if record["error"] else "ok"
             print(
-                f"[run_rag] ({i}/{len(to_run)}) {q['question_id']} [{status}] "
+                f"[run_rag] ({done_count}/{len(to_run)}) {q['question_id']} [{status}] "
                 f"total={record['total_time_s']}s tokens={record['total_tokens']}",
                 file=sys.stderr,
             )
+
+    with open(results_path, "a", encoding="utf-8") as out:
+        if args.concurrency <= 1:
+            for q in to_run:
+                _run_and_write(q, out)
+        else:
+            # answer_question() opens its own DB session and reloads the
+            # FAISS/BM25 indices per call (no shared mutable state across
+            # calls), and capture() (instrumented_client.py) isolates its
+            # per-question metrics via a contextvar plus a reference-counted
+            # monkey-patch — both make concurrent questions here safe.
+            with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                futures = [pool.submit(_run_and_write, q, out) for q in to_run]
+                for fut in as_completed(futures):
+                    fut.result()  # surface any unexpected exception immediately
 
     metadata["status"] = "completed"
     metadata["completed_at"] = _utc_now_iso()

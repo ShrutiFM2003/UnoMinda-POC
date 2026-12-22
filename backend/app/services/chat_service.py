@@ -31,9 +31,27 @@ You are an SOP assistant. Answer the question using ONLY the numbered
 context passages below — each is tagged with its SOP code, revision, step
 number (if any) and source PDF page. Do not use any outside knowledge.
 
-Cite every claim inline like (SOP-0719 rev04, step 5, p.1). If the context
-does not contain the answer, say you could not find it in the documents —
-do not guess.
+Cite every claim inline like (SOP-0719 rev04, step 5, p.1). Only attach a
+specific step number in a citation when that exact step's own passage is
+what backs the claim — never invent or extrapolate a step number (e.g. one
+just past the last step actually shown in the context) to make an inferred
+or summarized point look directly sourced. If you are synthesizing or
+summarizing across several passages rather than quoting one directly, cite
+the passages you actually drew from, not a step number none of them state.
+
+Before saying the context does not contain an answer, re-read every
+numbered passage you were given for it — not just the one that first
+seemed relevant — since the fact asked for is sometimes stated in a
+different passage than the one covering that topic's general description.
+Only say you could not find it after that check; do not guess.
+
+If a question asks for a specific count of items ("the eight conditions
+for X", "all N steps") and the retrieved passages only state a shorter or
+differently-worded summary rather than clearly itemizing that many
+distinct things, say exactly what the passages state and note that they
+do not spell out that specific count — do not silently present the
+shorter summary as if it were the complete itemized list, and do not
+claim the information is entirely absent either.
 
 Exception: when an answer opens with a short introductory/overview
 paragraph (e.g. a "Purpose" line at the top of a document summary), leave
@@ -119,7 +137,12 @@ once the most salient part is covered:
   difference the question actually asked about stated for each side, not
   just an overall verdict — if the context includes a qualifying detail
   on one side (e.g. a caveat, an exception, a "likely an error" note),
-  that qualifier is part of the answer, not an optional extra.
+  that qualifier is part of the answer, not an optional extra. Before
+  finalizing a cross-document comparison, re-check each fact against the
+  document code on its own citation — it is easy to attribute a passage's
+  number, threshold, or rule to the wrong document when writing several
+  documents' facts back to back; a wrong attribution is as much an error
+  as a wrong fact.
 If any of these distinct parts genuinely isn't covered by the context,
 say so for that part specifically rather than silently omitting it —
 partial coverage should read as "A is X; B is not stated in the
@@ -150,7 +173,18 @@ MAX_TOOL_ROUNDS = 3
 # document code — see `_scoped_sources`) bypasses this cap entirely and
 # gets that document's full chunk set instead, since a summary needs the
 # whole thing, not just the top matches.
-CORPUS_SEARCH_TOP_K = 40
+#
+# Lowered from 40: hybrid_search() already fully ranks its whole candidate
+# pool via RRF before any truncation happens, so this constant only moves
+# the truncation point — it has no way to change which chunk ranks where,
+# only how many low-ranked extras ride along into the prompt. Real
+# evaluation data (evaluation/runs/optimized60_timed) showed corpus-mode
+# Hit Rate@5 already at 1.0 for most of these rows well before the cap,
+# with true-hit counts far below 40 (e.g. 13/40, 4/40, 1/40) — meaning most
+# of those 40 slots were irrelevant filler actively hurting Context
+# Precision for no retrieval-quality benefit. 15 keeps comfortable headroom
+# above the Hit Rate@5/MRR window (k=5) while cutting that filler sharply.
+CORPUS_SEARCH_TOP_K = 15
 
 # Bound on how many hybrid-ranked chunks go into the prompt for a
 # document-scoped question that is NOT a whole-document summary/overview
@@ -161,7 +195,14 @@ CORPUS_SEARCH_TOP_K = 40
 # previously entirely absent for scoped questions (_scoped_sources returned
 # every chunk unordered), which left scoped-mode Hit Rate@5/MRR close to
 # meaningless (see evaluation/README.md "Known limitations").
-SCOPED_SEARCH_TOP_K = 15
+#
+# Lowered from 15 for the same reason as CORPUS_SEARCH_TOP_K above: real
+# data showed a median of only ~4-5 true-hit chunks per scoped question
+# against a 15-slot cap (e.g. one row at 1/15), while Hit Rate@5 was
+# already 1.0 for nearly all of them — the correct chunk already ranks
+# inside the top 5, so an 8-slot cap keeps headroom above that window
+# without the extra filler that was capping Context Precision low.
+SCOPED_SEARCH_TOP_K = 8
 
 # Phrases indicating the user wants the whole named document covered (every
 # step/risk/term indexed for it), not just the parts most relevant to a
@@ -180,19 +221,70 @@ def _is_whole_document_request(question: str) -> bool:
     lower = (question or "").lower()
     return any(phrase in lower for phrase in _WHOLE_DOCUMENT_PHRASES)
 
+
+# A named, multi-row structured section (risk matrix, CSR table, revision
+# history, reference-documents table) whose full set a ranked top-K search
+# can't reliably return intact — the table's rows are chunked individually
+# (see chunking_service.py), so truncation can silently drop some of them
+# while the model still presents what it got as the complete section, or
+# wrongly claims the missing rows don't exist. Confirmed live on this
+# project's own evaluation dataset (evaluation/runs/optimized60_timed):
+# "Describe SOP-0711's full risk matrix" and "What customer-specific
+# requirements are called out in SOP-0719, SOP-0705 and SOP-703 R" each
+# got judged as hallucinating/incomplete for exactly this reason. Each
+# phrase below is deliberately specific (the literal compound term, not a
+# bare topic word like "risk") so a narrow question about ONE named risk
+# or term — which should still go through ranked retrieval, not a full
+# section dump — doesn't false-trigger this path.
+_FULL_SECTION_TRIGGERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("risk matrix", ("risk", "opportunity")),
+    ("opportunity matrix", ("risk", "opportunity")),
+    ("risk and opportunity assessment", ("risk", "opportunity")),
+    ("customer specific requirement", ("customer_requirement",)),
+    ("customer-specific requirement", ("customer_requirement",)),
+    ("revision history", ("revision_history",)),
+    ("reference document", ("document_reference",)),
+)
+
+
+def _full_section_chunk_types(question: str) -> tuple[str, ...] | None:
+    lower = (question or "").lower()
+    for phrase, chunk_types in _FULL_SECTION_TRIGGERS:
+        if phrase in lower:
+            return chunk_types
+    return None
+
 # "heading" chunks (section banner titles like "RISK AND OPPORTUNITY
-# ASSESSMENT (Reviewed once in 12 months)") are excluded from the
-# corpus-wide ranked search below: a question naming that same topic reads
-# deceptively close to the banner text itself, so it can out-rank the real
-# content underneath it — confirmed live: a bounded top-40 search for
+# ASSESSMENT (Reviewed once in 12 months)") are excluded from the generic
+# ranking-based retrieval paths below: a question naming that same topic
+# reads deceptively close to the banner text itself, so it can out-rank the
+# real content underneath it — confirmed live: a bounded top-40 search for
 # "risk and opportunity assessment" returned mostly heading chunks, and 7
 # of 10 documents' actual risk data never made it into context despite
-# existing. Headings are still fully searchable when a document is named
-# explicitly (`_scoped_sources` returns everything, headings included —
-# useful there, e.g. for "summarize this document"); they're excluded only
-# from this generic, ranking-based path. Over-fetch by this multiplier so
-# filtering headings out never shrinks the final result below the cap.
+# existing.
+#
+# "revision_history" and "document_reference" chunks get the same
+# treatment, for the same reason: they are numerous (a single document can
+# have a dozen+ revision-history rows), generically worded (dates, revision
+# numbers, form codes), and semantically close to a wide range of unrelated
+# questions. Confirmed live across both scoped and corpus-wide ranked
+# retrieval: Q320/Q415/Q464/Q070/Q565 each had their final retrieved set
+# dominated by 5-13 revision_history chunks against only 1-2 chunks that
+# actually answered the question (context_precision as low as 0.067), and
+# Q179/Q113 showed the same crowding from document_reference chunks.
+#
+# All three excluded types are still fully reachable when a question
+# actually asks for that section: `_scoped_sources` returns everything
+# unranked for a whole-document request (headings included — useful for
+# "summarize this document"), and `_full_section_sources` fetches every
+# revision_history/document_reference row directly, unranked, for the
+# "revision history" / "reference document" triggers in
+# `_FULL_SECTION_TRIGGERS`. So excluding these types from the *generic*
+# ranked path only ever removes noise, never a section a question actually
+# requested. Over-fetch by this multiplier so filtering them out never
+# shrinks the final result below the cap.
 _HEADING_OVERFETCH_MULTIPLIER = 4
+_NOISE_CHUNK_TYPES = frozenset({"heading", "revision_history", "document_reference"})
 
 FLOWCHART_TOOL = {
     "type": "function",
@@ -263,7 +355,7 @@ def _fetch_sources(
     session: Session,
     hits: list[tuple[int, float]],
     *,
-    exclude_headings: bool = False,
+    exclude_chunk_types: frozenset[str] = frozenset(),
     limit: int | None = None,
 ) -> list[Source]:
     sources = []
@@ -271,7 +363,7 @@ def _fetch_sources(
         chunk = session.get(m.DocumentChunk, chunk_id)
         if chunk is None:
             continue  # stale FAISS id (e.g. index not yet saved after a delete)
-        if exclude_headings and chunk.chunk_type == "heading":
+        if chunk.chunk_type in exclude_chunk_types:
             continue
         sources.append(_source_from_chunk(chunk, score))
         if limit is not None and len(sources) >= limit:
@@ -341,6 +433,45 @@ def _scoped_sources(session: Session, document_codes: list[str]) -> list[Source]
     return sources
 
 
+# The section's own banner heading (e.g. "RISK AND OPPORTUNITY ASSESSMENT
+# (Reviewed once in 12 months)") is chunk_type="heading", not one of the
+# row types above — but it's where section-level facts like review
+# frequency live, and its absence/presence is how the model would notice a
+# section has zero entries (e.g. "OPPORTUNITY MATRIX:" with no following
+# opportunity-type chunk). Confirmed live: a first version of this fetch
+# that pulled only the row chunk_types regressed a previously-correct
+# answer by losing the review-frequency fact that lives in the heading.
+_HEADING_KEYWORDS_BY_CHUNK_TYPE = {
+    "risk": ("risk",),
+    "opportunity": ("opportunity",),
+    "customer_requirement": ("customer",),
+    "revision_history": ("revision",),
+    "document_reference": ("reference",),
+}
+
+
+def _full_section_sources(
+    session: Session, document_codes: list[str], chunk_types: tuple[str, ...]
+) -> list[Source]:
+    """Every chunk of a specific structured, multi-row section (risk
+    matrix, CSR table, revision history, ...) across the named document(s),
+    plus that section's own heading chunk(s) — bypasses ranking entirely,
+    like _scoped_sources, but scoped to one section instead of the whole
+    document. See _FULL_SECTION_TRIGGERS for why this exists."""
+    heading_keywords = {kw for ct in chunk_types for kw in _HEADING_KEYWORDS_BY_CHUNK_TYPE.get(ct, ())}
+    sources: list[Source] = []
+    for code in document_codes:
+        latest = _latest_version(session, code)
+        if latest is None:
+            continue
+        for chunk in latest.chunks:
+            if chunk.chunk_type in chunk_types:
+                sources.append(_source_from_chunk(chunk, score=1.0))
+            elif chunk.chunk_type == "heading" and any(kw in chunk.text.lower() for kw in heading_keywords):
+                sources.append(_source_from_chunk(chunk, score=1.0))
+    return sources
+
+
 def _scoped_sources_ranked(
     session: Session,
     index,
@@ -352,7 +483,9 @@ def _scoped_sources_ranked(
     """Like _scoped_sources, but ranks each named document's own chunks by
     relevance to the question (hybrid vector+BM25 search restricted to that
     document's chunk ids) instead of returning every chunk unordered — see
-    SCOPED_SEARCH_TOP_K."""
+    SCOPED_SEARCH_TOP_K. Over-fetches and excludes heading/revision_history/
+    document_reference chunks the same way the corpus-wide ranked path does
+    — see _NOISE_CHUNK_TYPES."""
     sources: list[Source] = []
     for code in document_codes:
         latest = _latest_version(session, code)
@@ -361,8 +494,16 @@ def _scoped_sources_ranked(
         candidate_ids = {c.id for c in latest.chunks}
         if not candidate_ids:
             continue
-        hits = hybrid_search(index, bm25_index, question, top_k=limit, candidate_chunk_ids=candidate_ids)
-        sources.extend(_fetch_sources(session, hits))
+        hits = hybrid_search(
+            index,
+            bm25_index,
+            question,
+            top_k=limit * _HEADING_OVERFETCH_MULTIPLIER,
+            candidate_chunk_ids=candidate_ids,
+        )
+        sources.extend(
+            _fetch_sources(session, hits, exclude_chunk_types=_NOISE_CHUNK_TYPES, limit=limit)
+        )
     return sources
 
 
@@ -524,11 +665,17 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
                     latest = _latest_version(session, code)
                     if latest is not None:
                         workflow_sources.extend(_workflow_sources(latest))
+            full_section_types = _full_section_chunk_types(question)
             if _is_whole_document_request(question):
                 # Genuine whole-document request: fetch the entire chunk
                 # set directly, since a summary needs everything indexed
                 # for it, not just the top matches for this one question.
                 sources = _scoped_sources(session, mentioned)
+            elif full_section_types is not None:
+                # A full-section request (e.g. "the complete risk matrix"):
+                # fetch every row of that section directly, unranked — see
+                # _FULL_SECTION_TRIGGERS.
+                sources = _full_section_sources(session, mentioned, full_section_types)
             else:
                 # A narrower scoped question: rank this document's own
                 # chunks instead of handing the model every chunk unordered
@@ -544,7 +691,7 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
             # stays independent of how many documents are indexed in total.
             hits = hybrid_search(index, bm25_index, question, top_k=CORPUS_SEARCH_TOP_K * _HEADING_OVERFETCH_MULTIPLIER)
             sources = _fetch_sources(
-                session, hits, exclude_headings=True, limit=CORPUS_SEARCH_TOP_K
+                session, hits, exclude_chunk_types=_NOISE_CHUNK_TYPES, limit=CORPUS_SEARCH_TOP_K
             )
 
         # Workflow blocks go first: one authoritative, correctly-ordered
