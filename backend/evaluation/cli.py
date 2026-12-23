@@ -31,6 +31,11 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("validate-dataset", help="Validate questions.json against the schema.")
+    sub.add_parser(
+        "exclude-invalid",
+        help="Write evaluation/dataset/excluded_questions.json: the outcome-blind exclusion rule "
+        "in evaluation/dataset/exclusions.py.",
+    )
 
     p_run = sub.add_parser("run", help="Step 2: execute the dataset against the real RAG pipeline.")
     p_run.add_argument("--run-id", default=None)
@@ -55,6 +60,7 @@ def main(argv: list[str] | None = None) -> None:
     p_pyd.add_argument("--run-id", required=True)
     p_pyd.add_argument("--skip-md", action="store_true")
     p_pyd.add_argument("--skip-xlsx", action="store_true")
+    p_pyd.add_argument("--write-json", action="store_true", help="Also write evaluation_output.json.")
 
     p_compare = sub.add_parser("compare", help="Step 8: diff two scored runs.")
     p_compare.add_argument("--baseline", required=True)
@@ -66,6 +72,9 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "validate-dataset":
         from evaluation.dataset.build_dataset import main as m
+        m([])
+    elif args.command == "exclude-invalid":
+        from evaluation.dataset.exclusions import main as m
         m([])
     elif args.command == "run":
         from evaluation.capture.run_rag import main as m
@@ -101,6 +110,8 @@ def main(argv: list[str] | None = None) -> None:
             pyd_argv.append("--skip-md")
         if args.skip_xlsx:
             pyd_argv.append("--skip-xlsx")
+        if args.write_json:
+            pyd_argv.append("--write-json")
         m(pyd_argv)
     elif args.command == "compare":
         from evaluation.compare import main as m

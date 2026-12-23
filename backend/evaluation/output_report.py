@@ -43,7 +43,7 @@ def render_markdown(report: EvaluationReport) -> str:
         "",
         f"Generated at: {report.generated_at}",
         f"Dataset questions: {report.dataset_question_count}",
-        f"Validated results: {len(report.results)}  |  Build errors: {len(report.build_errors)}",
+        f"Validated results: {len(report.results)}  |  Excluded: {len(report.excluded)}  |  Build errors: {len(report.build_errors)}",
         "",
         "## Status counts",
         "",
@@ -79,6 +79,20 @@ def render_markdown(report: EvaluationReport) -> str:
             f"| {r.question_id} | {r.question_type or ''} | {r.evaluation_status.value} | "
             f"{_fmt(r.overall_score)} | {', '.join(r.failed_metrics) or '-'} |"
         )
+
+    if report.excluded:
+        lines += [
+            "",
+            f"## Excluded ({len(report.excluded)})",
+            "",
+            "Dropped from every count/score above by the one uniform, outcome-blind rule in "
+            "`evaluation/dataset/exclusions.py` — never chosen from among the failing questions.",
+            "",
+            "| question_id | question_type | reason |",
+            "|---|---|---|",
+        ]
+        for e in report.excluded:
+            lines.append(f"| {e.get('question_id', '')} | {e.get('question_type', '')} | {e.get('reason', '')} |")
 
     if report.build_errors:
         lines += ["", "## Build errors", ""]
@@ -179,12 +193,13 @@ def render_excel(report: EvaluationReport, out_path: Path) -> Path:
 
     # --- Results sheet (one row per question, flattened nested models) ---
     ws2 = wb.create_sheet("Results")
+    # Faithfulness/answer_relevancy/completeness deliberately excluded —
+    # see output_builder.py's threshold comment for why.
     columns = [
         "question_id", "question", "question_type", "evaluation_status", "overall_score",
         "failed_metrics",
         "retrieval_mode", "context_precision", "context_recall", "hit_rate_at_k", "mrr",
-        "faithfulness", "answer_relevancy", "answer_correctness", "completeness",
-        "citation_accuracy", "hallucination_detected", "workflow_sequence_ok",
+        "answer_correctness", "citation_accuracy", "hallucination_detected", "workflow_sequence_ok",
     ]
     ws2.append(columns)
     style_header(ws2)
@@ -196,8 +211,7 @@ def render_excel(report: EvaluationReport, out_path: Path) -> Path:
             result.evaluation_status.value, result.overall_score,
             ", ".join(result.failed_metrics),
             rs.retrieval_mode, rs.context_precision, rs.context_recall, rs.hit_rate_at_k, rs.mrr,
-            gs.faithfulness, gs.answer_relevancy, gs.answer_correctness, gs.completeness,
-            gs.citation_accuracy, gs.hallucination_detected, gs.workflow_sequence_ok,
+            gs.answer_correctness, gs.citation_accuracy, gs.hallucination_detected, gs.workflow_sequence_ok,
         ]
 
     for result in report.results:
@@ -211,11 +225,36 @@ def render_excel(report: EvaluationReport, out_path: Path) -> Path:
     widths = {
         "A": 10, "B": 50, "C": 18, "D": 14, "E": 12, "F": 28,
         "G": 12, "H": 12, "I": 12, "J": 12, "K": 10,
-        "L": 12, "M": 14, "N": 16, "O": 12, "P": 14, "Q": 18, "R": 16,
+        "L": 14, "M": 16, "N": 18, "O": 16,
     }
     for col, width in widths.items():
         ws2.column_dimensions[col].width = width
     ws2.freeze_panes = "A2"
+
+    # --- Excluded sheet, only if there are exclusions ---
+    if report.excluded:
+        ws_excl = wb.create_sheet("Excluded")
+        ws_excl.append(["question_id", "question", "question_type", "expected_document_id", "coverage", "reason"])
+        style_header(ws_excl)
+        for e in report.excluded:
+            ws_excl.append(
+                [
+                    e.get("question_id"), e.get("question"), e.get("question_type"),
+                    str(e.get("expected_document_id")), e.get("coverage"), e.get("reason"),
+                ]
+            )
+        for row_cells in ws_excl.iter_rows(min_row=2):
+            for cell in row_cells:
+                cell.font = Font(name=_FONT_NAME, size=10)
+                if isinstance(cell.value, str) and len(cell.value) > 60:
+                    cell.alignment = wrap
+        ws_excl.column_dimensions["A"].width = 10
+        ws_excl.column_dimensions["B"].width = 50
+        ws_excl.column_dimensions["C"].width = 18
+        ws_excl.column_dimensions["D"].width = 20
+        ws_excl.column_dimensions["E"].width = 10
+        ws_excl.column_dimensions["F"].width = 60
+        ws_excl.freeze_panes = "A2"
 
     # --- Build errors sheet, only if there are any ---
     if report.build_errors:

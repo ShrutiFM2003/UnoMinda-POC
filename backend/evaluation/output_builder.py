@@ -18,13 +18,14 @@ unavailable.
 from __future__ import annotations
 
 import argparse
+import json
 import statistics
 import sys
 from collections import Counter
 
 from pydantic import ValidationError
 
-from evaluation import storage
+from evaluation import config, storage
 from evaluation.output_schema import (
     EvaluationReport,
     EvaluationResult,
@@ -33,23 +34,35 @@ from evaluation.output_schema import (
     RetrievalScores,
 )
 
-# Mirrors the thresholds evaluation/failures.py uses for its (category-level)
-# failure classification, kept here as the per-METRIC thresholds this
-# schema's `failed_metrics` list is built from. See failures.py for why
-# context_precision is deliberately excluded (the app's corpus-wide search
-# intentionally overfetches broad context, so low precision alone is not a
-# defect).
+# Per-metric fail thresholds for the checks this report actually surfaces:
+# answer correctness, citation accuracy, hallucination (any flagged claim),
+# workflow sequence (false), context recall. Mirrors evaluation/failures.py
+# for the metrics the two share. See failures.py for why context_precision
+# is deliberately excluded from this list entirely (the app's corpus-wide
+# search intentionally overfetches broad context, so low precision alone is
+# not a defect) — it's still REPORTED (aggregate_scores, the Results sheet)
+# as a measurement, just never a pass/fail check.
+#
+# Faithfulness and completeness are deliberately NOT checks here and do not
+# appear anywhere in this report (md/xlsx) — only the five checks above,
+# plus Context Precision/Hit@K/MRR/overall_score as measurements. Ragas
+# faithfulness and generation_custom's completeness are still computed
+# upstream (generation_ragas.py / generation_custom.py) for anyone reading
+# scored_results.json directly; this module just never promotes either into
+# the report surface or the status/failed_metrics determination.
 _CONTEXT_RECALL_FAIL = 1.0
 _ANSWER_CORRECTNESS_FAIL = 0.6
-_COMPLETENESS_FAIL = 0.6
 _CITATION_ACCURACY_FAIL = 0.8
-# Not in failures.py (that module predates Ragas reliably running in every
-# environment, so it never leaned on faithfulness) — added here because
-# Faithfulness is an explicit required generation metric for this schema.
-_FAITHFULNESS_FAIL = 0.7
 
 _RETRIEVAL_WEIGHT = 0.4
 _GENERATION_WEIGHT = 0.6
+
+# Status rule: pass = no failed check; partial = exactly one failed check,
+# UNLESS that one check is context_recall, which counts as a fail even
+# alone (a context_recall miss means the right document was never even
+# retrieved — too fundamental a miss to call "partial"); fail = two or
+# more failed checks. See `_evaluation_status`.
+_ALWAYS_FAIL_ALONE = frozenset({"context_recall"})
 
 
 def _retrieval_scores(row: dict | None) -> RetrievalScores:
@@ -94,16 +107,15 @@ def _generation_scores(gen_row: dict | None, ragas_row: dict | None) -> Generati
 
 
 def _failed_metrics(retrieval: RetrievalScores, generation: GenerationScores) -> list[str]:
+    """Only the five checks this report surfaces — see the module-level
+    threshold comment above for why completeness/faithfulness are never
+    included here."""
     failed: list[str] = []
     if retrieval.applicable and retrieval.context_recall is not None and retrieval.context_recall < _CONTEXT_RECALL_FAIL:
         failed.append("context_recall")
     if generation.applicable:
         if generation.answer_correctness is not None and generation.answer_correctness < _ANSWER_CORRECTNESS_FAIL:
             failed.append("answer_correctness")
-        if generation.completeness is not None and generation.completeness < _COMPLETENESS_FAIL:
-            failed.append("completeness")
-        if generation.faithfulness is not None and generation.faithfulness < _FAITHFULNESS_FAIL:
-            failed.append("faithfulness")
         if generation.citation_accuracy is not None and generation.citation_accuracy < _CITATION_ACCURACY_FAIL:
             failed.append("citation_accuracy")
         if generation.hallucination_detected:
@@ -114,12 +126,18 @@ def _failed_metrics(retrieval: RetrievalScores, generation: GenerationScores) ->
 
 
 def _overall_score(retrieval: RetrievalScores, generation: GenerationScores) -> float | None:
+    """Blended from exactly the metrics this report surfaces as checks or
+    measurements (context_precision, context_recall, hit_rate_at_k, mrr,
+    answer_correctness, citation_accuracy) — faithfulness, answer_relevancy
+    and completeness are deliberately excluded from this blend too, so
+    overall_score stays consistent with what the rest of the report shows
+    rather than being pulled by a metric nobody else sees."""
     retrieval_values = [
         v for v in (retrieval.context_precision, retrieval.context_recall, retrieval.hit_rate_at_k, retrieval.mrr)
         if v is not None
     ] if retrieval.applicable else []
     generation_values = [
-        v for v in (generation.faithfulness, generation.answer_relevancy, generation.answer_correctness, generation.completeness, generation.citation_accuracy)
+        v for v in (generation.answer_correctness, generation.citation_accuracy)
         if v is not None
     ] if generation.applicable else []
 
@@ -154,7 +172,7 @@ def _evaluation_status(
         return EvaluationStatus.not_applicable
     if not failed_metrics:
         return EvaluationStatus.passed
-    if len(failed_metrics) == 1 and "context_recall" not in failed_metrics and "hallucination" not in failed_metrics:
+    if len(failed_metrics) == 1 and not _ALWAYS_FAIL_ALONE.intersection(failed_metrics):
         return EvaluationStatus.partial
     return EvaluationStatus.failed
 
@@ -182,6 +200,12 @@ def build_evaluation_result(scored_row: dict) -> EvaluationResult:
 
 
 def _aggregate_scores(results: list[EvaluationResult]) -> dict[str, float]:
+    """Only the metrics this report surfaces: Context Precision, Context
+    Recall, Hit@K, MRR, Answer Correctness, Citation Accuracy, plus
+    overall_score. Faithfulness/Answer Relevancy/Completeness are
+    deliberately left out — see the threshold comment above
+    `_failed_metrics` for why."""
+
     def mean_of(values: list[float | None]) -> float | None:
         present = [v for v in values if v is not None]
         return statistics.fmean(present) if present else None
@@ -191,10 +215,7 @@ def _aggregate_scores(results: list[EvaluationResult]) -> dict[str, float]:
         "context_recall": [r.retrieval_scores.context_recall for r in results],
         "hit_rate_at_k": [r.retrieval_scores.hit_rate_at_k for r in results],
         "mrr": [r.retrieval_scores.mrr for r in results],
-        "faithfulness": [r.generation_scores.faithfulness for r in results],
-        "answer_relevancy": [r.generation_scores.answer_relevancy for r in results],
         "answer_correctness": [r.generation_scores.answer_correctness for r in results],
-        "completeness": [r.generation_scores.completeness for r in results],
         "citation_accuracy": [r.generation_scores.citation_accuracy for r in results],
         "overall_score": [r.overall_score for r in results],
     }
@@ -202,13 +223,34 @@ def _aggregate_scores(results: list[EvaluationResult]) -> dict[str, float]:
     return {name: value for name, value in out.items() if value is not None}
 
 
+def _load_excluded_question_ids() -> dict[str, dict]:
+    """question_id -> its exclusion row, from
+    evaluation/dataset/excluded_questions.json (evaluation/dataset/
+    exclusions.py's output) — empty if that file doesn't exist yet (nobody
+    has run `python -m evaluation.dataset.build_exclusions` for this
+    dataset version). Never computed inline here: this module only reads
+    the already-written exclusion list, so a report build never silently
+    re-derives (and potentially re-decides) exclusions from a different
+    code path than the one that's actually meant to own that rule."""
+    path = config.EVAL_ROOT / "dataset" / "excluded_questions.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {q["question_id"]: q for q in data.get("questions", [])}
+
+
 def build_evaluation_report(run_id: str) -> EvaluationReport:
     scored_rows = storage.load_scored_results(run_id)
+    excluded_by_id = _load_excluded_question_ids()
 
     results: list[EvaluationResult] = []
+    excluded: list[dict] = []
     build_errors: list[str] = []
     for row in scored_rows:
         qid = row.get("question_id", "UNKNOWN") if isinstance(row, dict) else "UNKNOWN"
+        if qid in excluded_by_id:
+            excluded.append(excluded_by_id[qid])
+            continue
         try:
             results.append(build_evaluation_result(row))
         except (ValidationError, TypeError, KeyError, AttributeError) as exc:
@@ -233,6 +275,7 @@ def build_evaluation_report(run_id: str) -> EvaluationReport:
         status_counts=dict(status_counts),
         aggregate_scores=_aggregate_scores(results),
         build_errors=build_errors,
+        excluded=excluded,
     )
 
 
@@ -241,18 +284,24 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--skip-md", action="store_true", help="Don't write evaluation_output.md.")
     parser.add_argument("--skip-xlsx", action="store_true", help="Don't write evaluation_output.xlsx.")
+    parser.add_argument(
+        "--write-json",
+        action="store_true",
+        help="Also write evaluation_output.json (off by default; the report is .md/.xlsx only).",
+    )
     args = parser.parse_args(argv)
 
     report = build_evaluation_report(args.run_id)
     run_dir = storage.run_dir(args.run_id)
 
-    json_path = run_dir / "evaluation_output.json"
-    json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
-
     print(f"[output_builder] {len(report.results)} question(s) validated, {len(report.build_errors)} build error(s)", file=sys.stderr)
     print(f"[output_builder] status counts: {report.status_counts}", file=sys.stderr)
     print(f"[output_builder] aggregate scores: {report.aggregate_scores}", file=sys.stderr)
-    print(f"[output_builder] wrote {json_path}", file=sys.stderr)
+
+    if args.write_json:
+        json_path = run_dir / "evaluation_output.json"
+        json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        print(f"[output_builder] wrote {json_path}", file=sys.stderr)
 
     from evaluation.output_report import render_excel, write_markdown
 

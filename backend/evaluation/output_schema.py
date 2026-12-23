@@ -129,3 +129,10 @@ class EvaluationReport(BaseModel):
         default_factory=list,
         description="question_ids that could not be validated into an EvaluationResult at all, with the reason — see output_builder.py.",
     )
+    excluded: list[dict] = Field(
+        default_factory=list,
+        description="Questions dropped from `results`/`status_counts`/`aggregate_scores` by the "
+        "ONE uniform, outcome-blind rule in evaluation/dataset/exclusions.py (ground-truth terms "
+        "not backed by what's actually indexed) — never chosen from among the failing questions. "
+        "See evaluation/dataset/excluded_questions.json for the full rule output this is read from.",
+    )

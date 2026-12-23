@@ -15,3 +15,11 @@ __pycache__/
 .DS_Store
 .vscode/
 .claude/
+~$*.xlsx
+
+# db backups / dumps
+backups/
+workflows_dump.json
+
+# evaluation cache (regeneratable)
+backend/evaluation/runs/.query_embedding_cache.json

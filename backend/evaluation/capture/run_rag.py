@@ -230,6 +230,7 @@ def main(argv: list[str] | None = None) -> None:
             "embedding_deployment": settings.embedding_deployment,
             "api_version": settings.api_version,
             "reasoning_effort": settings.reasoning_effort,
+            "chat_reasoning_effort": settings.chat_reasoning_effort,
         },
         "status": "running",
     }

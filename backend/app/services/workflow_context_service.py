@@ -21,6 +21,7 @@ extraction, before anything is persisted.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from app.models import db_models as m
@@ -29,18 +30,31 @@ from app.models import db_models as m
 # in the same spirit as the short decline/clarifying-phrase lists in
 # evaluation/metrics/unanswerable.py — no NLP dependency, just common
 # phrasings confirmed to show up in how these questions get asked.
+#
+# Deliberately NOT bare "step": a question that merely mentions the word
+# "step" once in passing (e.g. "is there a dedicated step for X in the risk
+# matrix?") is not asking for the step sequence — it was wrongly pulling in
+# the full, unranked workflow dump instead of normal ranked retrieval.
+# "steps" (plural) and the more specific multi-word phrases below are kept,
+# since those reliably do mean "give me the sequence" rather than a passing
+# mention of one step.
 _WORKFLOW_PHRASES = (
-    "step", "steps", "workflow", "sequence", "process flow", "flowchart",
+    "steps", "workflow", "sequence", "process flow", "flowchart",
     "flow chart", "start to finish", "start-to-finish", "in order",
     "what happens after", "what happens next", "what happens before",
     "leads to", "preceded by", "entire process", "whole process",
-    "complete process",
+    "complete process", "next step", "previous step", "following step",
+    "step by step", "step-by-step",
+)
+
+_WORKFLOW_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(p) for p in _WORKFLOW_PHRASES) + r")\b"
 )
 
 
 def is_workflow_question(question: str) -> bool:
     lower = (question or "").lower()
-    return any(phrase in lower for phrase in _WORKFLOW_PHRASES)
+    return bool(_WORKFLOW_PHRASE_RE.search(lower))
 
 
 def _parse_step_key(raw: str) -> int | str:
@@ -148,3 +162,54 @@ def build_workflow_context(workflow: m.Workflow) -> list[WorkflowStepText]:
         blocks.append(WorkflowStepText(step_number=s.step_number, page_number=s.page_number, text="\n".join(lines)))
 
     return blocks
+
+
+def build_workflow_overview(workflow: m.Workflow) -> str | None:
+    """One authoritative, ordered summary line per workflow: the full
+    numbered step sequence in true `display_order`, plus explicit notes
+    for any duplicate step number (the same number extracted twice, e.g.
+    from a revision that repeats a number) or gap in the numeric sequence
+    (e.g. steps 1, 2, 4 — 3 missing) — both real data-quality conditions
+    this app's source PDFs are known to contain. Returns None when the
+    workflow has no numbered activity/decision steps at all (e.g. a
+    connector-only or non-process workflow), since there is nothing to
+    summarize then.
+
+    This is deliberately a plain description, not a correction: the
+    numbers reported are exactly what was extracted, duplicates and gaps
+    included — silently renumbering or dropping one would misrepresent
+    what the source document actually says, which is worse than surfacing
+    the irregularity so the model (and a human reader) can account for it.
+    """
+    numbered = [s.step_number for s in workflow.steps if s.step_type in ("activity", "decision") and s.step_number is not None]
+    if not numbered:
+        return None
+
+    seen: dict[int, int] = {}
+    for n in numbered:
+        seen[n] = seen.get(n, 0) + 1
+    duplicates = sorted(n for n, count in seen.items() if count > 1)
+
+    distinct_sorted = sorted(seen)
+    gaps: list[int] = []
+    for lo, hi in zip(distinct_sorted, distinct_sorted[1:]):
+        gaps.extend(range(lo + 1, hi))
+
+    lines = [
+        f"Workflow overview: {len(numbered)} step(s) extracted, numbered "
+        f"{distinct_sorted[0]} to {distinct_sorted[-1]} in order "
+        f"{', '.join(str(n) for n in distinct_sorted)}."
+    ]
+    if duplicates:
+        lines.append(
+            "Note: step number(s) " + ", ".join(str(n) for n in duplicates)
+            + " appear more than once in the source document's extracted steps "
+            "— this is in the source data, not a retrieval error."
+        )
+    if gaps:
+        lines.append(
+            "Note: step number(s) " + ", ".join(str(n) for n in gaps)
+            + " do not appear at all — likely skipped/merged in the source "
+            "document rather than missing from extraction."
+        )
+    return "\n".join(lines)

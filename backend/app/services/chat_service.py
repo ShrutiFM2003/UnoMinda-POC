@@ -3,10 +3,21 @@ Grounded chat answers over the indexed SOP chunks (Approach Note section 4.4
 "Answer generator": writes only from retrieved steps/cells, with citations).
 
 Retrieval: embed the question, search FAISS, pull the matching chunks (and
-their SOP/revision/step/page) from Postgres. Generation: the Azure OpenAI
-chat deployment configured in app.llm_config writes an answer using only
-that retrieved text — nothing from model memory — and every answer carries
-its sources back to the caller.
+their SOP/revision/step/page) from Postgres — the actual scope-resolution,
+ranking, dedupe and top-k logic lives in app.services.retrieval_service,
+imported by name below (see that module's docstring for why: so
+evaluation/capture/instrumented_client.py's timing-capture monkey-patch
+keeps working unchanged). Generation: the Azure OpenAI chat deployment
+configured in app.llm_config writes an answer using only that retrieved
+text — nothing from model memory — and every answer carries its sources
+back to the caller.
+
+Every retrieval/generation tunable (top-k, RRF weights, whether the
+validate-and-regenerate loop or the wide-pool "not found" retry run at
+all) is read from app.rag_config.get_rag_config() once per question.
+RAG_PROFILE=legacy (the default) reproduces this module's pre-existing
+behavior exactly; RAG_PROFILE=improved additionally enables the corpus
+fallback, wide-pool retry and validation loop — see rag_config.py.
 """
 
 from __future__ import annotations
@@ -19,14 +30,35 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import db_models as m
-from app.services import bm25_store_service, workflow_context_service as wf
+from app.rag_config import RagConfig, get_rag_config
+from app.services import answer_validation_service as validation
+from app.services import bm25_store_service
+from app.services import precision_best
+from app.services import reranker_service
+from app.services import retrieval_service as rs
+from app.services import workflow_context_service as wf
 from app.services.catalog_service import build_catalog_markdown
-from app.services.flowchart_service import build_mermaid
-from app.services.hybrid_search_service import hybrid_search
+from app.services.flowchart_service import build_mermaid, build_mermaid_sections
 from app.llm_config import get_client, get_settings
 from app.services.vector_store_service import load_index
 
-SYSTEM_PROMPT = """\
+# Imported BY NAME (not module-qualified) specifically so
+# evaluation/capture/instrumented_client.py can keep monkey-patching these
+# exact names on this module for timing capture — see retrieval_service.py's
+# own docstring. Every call below to one of these names must stay unqualified
+# (call `hybrid_search(...)`, never `rs.hybrid_search(...)`) or the patch
+# would silently stop intercepting it.
+from app.services.hybrid_search_service import hybrid_search
+from app.services.retrieval_service import (
+    Source,
+    _fetch_sources,
+    _scoped_sources,
+    _scoped_sources_ranked,
+    _top_hit_document_version,
+    _workflow_sources,
+)
+
+SYSTEM_PROMPT_V1 = """\
 You are an SOP assistant. Answer the question using ONLY the numbered
 context passages below — each is tagged with its SOP code, revision, step
 number (if any) and source PDF page. Do not use any outside knowledge.
@@ -148,6 +180,23 @@ say so for that part specifically rather than silently omitting it —
 partial coverage should read as "A is X; B is not stated in the
 documents", never as A alone.
 
+Output format: write every answer in Markdown.
+- A short, single-fact answer can stay as plain prose — don't force
+  structure onto it.
+- For anything with more than two distinct points (steps, risks,
+  requirements, terms, items named in the question, or a multi-part
+  comparison), use bullet points: one distinct item per bullet, with its
+  citation at the end of that bullet, instead of running them together in
+  a paragraph. Use nested bullets for sub-points under one item.
+- For a whole-document summary, or any answer covering several sections or
+  stages, open with a one- to two-sentence summary of the overall answer
+  before the bulleted detail (this is the same opening paragraph the
+  "Exception" rule above keeps free of citations).
+- Use a heading only when the answer is genuinely long and multi-stage, to
+  separate sections/stages — don't add headings to a short answer. When
+  you do use one, make it bold (e.g. **Risks**) rather than a Markdown
+  `#`/`##` header, and keep it short, on its own line.
+
 You can call render_flowchart to show a diagram of the process flow (or a
 focused part of it), built directly from the stored workflow data — not
 from your own memory. Call it when the user asks to see/visualize the
@@ -155,8 +204,54 @@ flow, or when a multi-step sequence or decision branch would be clearer
 as a diagram. Use the document_code and revision_number exactly as they
 appear in the context tags. The diagram is displayed automatically — do
 not write any Mermaid syntax yourself; just briefly describe in prose
-what it covers (e.g. which steps/branches).
+what it covers (e.g. which steps/branches). If you give that description
+a heading, title it with the actual process or flow name (e.g. "**SOP-0719
+Rejection Flow**" or "**Associate Training Flow**") — never a generic
+placeholder like "**Description**".
+
+If a step refers onward to another process in the same document (e.g. a
+bridge into a separate "Staff Training" flow stored under the same SOP) or
+to a different indexed SOP (e.g. "proceed per SOP-0501b"), and that
+referenced flow is available in the stored workflow data, it is
+automatically fetched and merged into the same diagram as one connected,
+single end-to-end flow — you never need to call render_flowchart more
+than once for this. Describe it in your answer as one continuous process
+(naming the other process or SOP at the point it joins in), not as
+separate, unrelated diagrams.
 """
+
+# Prompt v2 addendum (RAG_PROFILE=improved only — see _system_prompt below):
+# reinforces quote-level fidelity for numbers/thresholds, exact step ranges,
+# and exhaustive enumeration — written as additions rather than edits to
+# SYSTEM_PROMPT_V1 so the legacy profile's prompt text is provably
+# byte-identical to what this app always sent.
+_SYSTEM_PROMPT_V2_ADDENDUM = """
+
+Quote-level fidelity: when a claim turns on a specific number, date,
+threshold, retention period, or named role, copy that value from the
+context passage exactly as written there — never round, approximate, or
+paraphrase a number you are citing as fact.
+
+Exact step ranges: when you describe "steps N through M" or "steps N-M",
+N and M must both be step numbers that actually appear in the context
+passages given to you for this question — never state a range that
+extends past the last step number actually shown, and never collapse a
+range to imply steps were skipped if they were in fact shown.
+
+Enumerate exhaustively: when a context passage lists multiple distinct
+items under one heading (risks, requirements, steps, terms), and the
+question asks about that category, list every one of those items the
+context actually shows — do not stop after the first few as a
+representative sample unless the question explicitly asks for examples
+rather than the full list.
+"""
+
+
+def _system_prompt(config: RagConfig) -> str:
+    if config.profile == "legacy":
+        return SYSTEM_PROMPT_V1
+    return SYSTEM_PROMPT_V1 + _SYSTEM_PROMPT_V2_ADDENDUM
+
 
 # How many prior turns (user+assistant messages) to carry forward for
 # follow-up questions. Capped to bound prompt size regardless of corpus size.
@@ -165,126 +260,6 @@ MAX_HISTORY_TURNS = 12
 # Hard cap on tool-call round-trips per question, so a model that keeps
 # calling the tool can't loop forever.
 MAX_TOOL_ROUNDS = 3
-
-# Bound on how many semantically-ranked chunks go into the prompt for a
-# corpus-wide question. Independent of total corpus size (unlike the old
-# top_k=index.ntotal, which handed the model literally every indexed chunk
-# from every document). A document-scoped question (one naming a known
-# document code — see `_scoped_sources`) bypasses this cap entirely and
-# gets that document's full chunk set instead, since a summary needs the
-# whole thing, not just the top matches.
-#
-# Lowered from 40: hybrid_search() already fully ranks its whole candidate
-# pool via RRF before any truncation happens, so this constant only moves
-# the truncation point — it has no way to change which chunk ranks where,
-# only how many low-ranked extras ride along into the prompt. Real
-# evaluation data (evaluation/runs/optimized60_timed) showed corpus-mode
-# Hit Rate@5 already at 1.0 for most of these rows well before the cap,
-# with true-hit counts far below 40 (e.g. 13/40, 4/40, 1/40) — meaning most
-# of those 40 slots were irrelevant filler actively hurting Context
-# Precision for no retrieval-quality benefit. 15 keeps comfortable headroom
-# above the Hit Rate@5/MRR window (k=5) while cutting that filler sharply.
-CORPUS_SEARCH_TOP_K = 15
-
-# Bound on how many hybrid-ranked chunks go into the prompt for a
-# document-scoped question that is NOT a whole-document summary/overview
-# request (see _is_whole_document_request) and not a workflow-sequence
-# question (see workflow_context_service.is_workflow_question, which gets
-# the structured step list instead). Smaller than CORPUS_SEARCH_TOP_K since
-# one document has far fewer chunks than the whole corpus — ranking was
-# previously entirely absent for scoped questions (_scoped_sources returned
-# every chunk unordered), which left scoped-mode Hit Rate@5/MRR close to
-# meaningless (see evaluation/README.md "Known limitations").
-#
-# Lowered from 15 for the same reason as CORPUS_SEARCH_TOP_K above: real
-# data showed a median of only ~4-5 true-hit chunks per scoped question
-# against a 15-slot cap (e.g. one row at 1/15), while Hit Rate@5 was
-# already 1.0 for nearly all of them — the correct chunk already ranks
-# inside the top 5, so an 8-slot cap keeps headroom above that window
-# without the extra filler that was capping Context Precision low.
-SCOPED_SEARCH_TOP_K = 8
-
-# Phrases indicating the user wants the whole named document covered (every
-# step/risk/term indexed for it), not just the parts most relevant to a
-# narrow question — matches the language SYSTEM_PROMPT above already uses
-# for this case. These questions keep getting the full, unranked
-# _scoped_sources() dump; only narrower scoped questions are now ranked.
-_WHOLE_DOCUMENT_PHRASES = (
-    "summarize", "summary", "overview", "walkthrough", "walk through",
-    "walk me through", "explain the whole", "explain the entire",
-    "describe the whole", "describe the entire", "entire document",
-    "whole document", "full document",
-)
-
-
-def _is_whole_document_request(question: str) -> bool:
-    lower = (question or "").lower()
-    return any(phrase in lower for phrase in _WHOLE_DOCUMENT_PHRASES)
-
-
-# A named, multi-row structured section (risk matrix, CSR table, revision
-# history, reference-documents table) whose full set a ranked top-K search
-# can't reliably return intact — the table's rows are chunked individually
-# (see chunking_service.py), so truncation can silently drop some of them
-# while the model still presents what it got as the complete section, or
-# wrongly claims the missing rows don't exist. Confirmed live on this
-# project's own evaluation dataset (evaluation/runs/optimized60_timed):
-# "Describe SOP-0711's full risk matrix" and "What customer-specific
-# requirements are called out in SOP-0719, SOP-0705 and SOP-703 R" each
-# got judged as hallucinating/incomplete for exactly this reason. Each
-# phrase below is deliberately specific (the literal compound term, not a
-# bare topic word like "risk") so a narrow question about ONE named risk
-# or term — which should still go through ranked retrieval, not a full
-# section dump — doesn't false-trigger this path.
-_FULL_SECTION_TRIGGERS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("risk matrix", ("risk", "opportunity")),
-    ("opportunity matrix", ("risk", "opportunity")),
-    ("risk and opportunity assessment", ("risk", "opportunity")),
-    ("customer specific requirement", ("customer_requirement",)),
-    ("customer-specific requirement", ("customer_requirement",)),
-    ("revision history", ("revision_history",)),
-    ("reference document", ("document_reference",)),
-)
-
-
-def _full_section_chunk_types(question: str) -> tuple[str, ...] | None:
-    lower = (question or "").lower()
-    for phrase, chunk_types in _FULL_SECTION_TRIGGERS:
-        if phrase in lower:
-            return chunk_types
-    return None
-
-# "heading" chunks (section banner titles like "RISK AND OPPORTUNITY
-# ASSESSMENT (Reviewed once in 12 months)") are excluded from the generic
-# ranking-based retrieval paths below: a question naming that same topic
-# reads deceptively close to the banner text itself, so it can out-rank the
-# real content underneath it — confirmed live: a bounded top-40 search for
-# "risk and opportunity assessment" returned mostly heading chunks, and 7
-# of 10 documents' actual risk data never made it into context despite
-# existing.
-#
-# "revision_history" and "document_reference" chunks get the same
-# treatment, for the same reason: they are numerous (a single document can
-# have a dozen+ revision-history rows), generically worded (dates, revision
-# numbers, form codes), and semantically close to a wide range of unrelated
-# questions. Confirmed live across both scoped and corpus-wide ranked
-# retrieval: Q320/Q415/Q464/Q070/Q565 each had their final retrieved set
-# dominated by 5-13 revision_history chunks against only 1-2 chunks that
-# actually answered the question (context_precision as low as 0.067), and
-# Q179/Q113 showed the same crowding from document_reference chunks.
-#
-# All three excluded types are still fully reachable when a question
-# actually asks for that section: `_scoped_sources` returns everything
-# unranked for a whole-document request (headings included — useful for
-# "summarize this document"), and `_full_section_sources` fetches every
-# revision_history/document_reference row directly, unranked, for the
-# "revision history" / "reference document" triggers in
-# `_FULL_SECTION_TRIGGERS`. So excluding these types from the *generic*
-# ranked path only ever removes noise, never a section a question actually
-# requested. Over-fetch by this multiplier so filtering them out never
-# shrinks the final result below the cap.
-_HEADING_OVERFETCH_MULTIPLIER = 4
-_NOISE_CHUNK_TYPES = frozenset({"heading", "revision_history", "document_reference"})
 
 FLOWCHART_TOOL = {
     "type": "function",
@@ -322,233 +297,17 @@ class HistoryTurn:
 
 
 @dataclass
-class Source:
-    document_code: str
-    revision_number: str
-    chunk_type: str
-    step_number: int | None
-    page_number: int
-    text: str
-    score: float
-
-
-@dataclass
 class ChatAnswer:
     answer: str
     sources: list[Source]
 
 
-def _source_from_chunk(chunk: m.DocumentChunk, score: float) -> Source:
-    version = chunk.document_version
-    return Source(
-        document_code=version.document.code,
-        revision_number=version.revision_number,
-        chunk_type=chunk.chunk_type,
-        step_number=chunk.ref_step_number,
-        page_number=chunk.page_number,
-        text=chunk.text,
-        score=score,
-    )
-
-
-def _fetch_sources(
-    session: Session,
-    hits: list[tuple[int, float]],
-    *,
-    exclude_chunk_types: frozenset[str] = frozenset(),
-    limit: int | None = None,
-) -> list[Source]:
-    sources = []
-    for chunk_id, score in hits:
-        chunk = session.get(m.DocumentChunk, chunk_id)
-        if chunk is None:
-            continue  # stale FAISS id (e.g. index not yet saved after a delete)
-        if chunk.chunk_type in exclude_chunk_types:
-            continue
-        sources.append(_source_from_chunk(chunk, score))
-        if limit is not None and len(sources) >= limit:
-            break
-    return sources
-
-
-def _normalize_code(text: str) -> str:
-    """Strip everything but letters/digits and uppercase, so "SOP-0719",
-    "SOP 0719" and "sop0719" all compare equal."""
-    return re.sub(r"[^A-Za-z0-9]", "", text).upper()
-
-
-_DIGIT_RUN_RE = re.compile(r"\d+")
-
-
-def _code_match_keys(code: str) -> set[str]:
-    """Every normalized form a document code should be recognized under:
-    itself, plus the same code with leading zeros stripped from its
-    numeric part. Confirmed live: real questions casually drop the
-    leading zero ("SOP-711" for "SOP-0711", "SOP-501b" for "SOP-0501b"),
-    and without this, `_mentioned_document_codes` missed the document
-    entirely and fell back to a much weaker ranked corpus search. Safe
-    for the current codes (no two differ only by zero-padding — e.g.
-    "SOP-702R" vs "SOP-703 R" differ in the digits themselves, not
-    padding, so stripping zeros never makes them collide); if a future
-    document code ever did collide this way, both would simply become
-    reachable by the shared shorthand, same as today's exact-code
-    ambiguity would be."""
-    normalized = _normalize_code(code)
-    variants = {normalized}
-    match = _DIGIT_RUN_RE.search(normalized)
-    if match:
-        stripped = match.group().lstrip("0") or "0"
-        if stripped != match.group():
-            variants.add(normalized[: match.start()] + stripped + normalized[match.end() :])
-    return variants
-
-
-def _mentioned_document_codes(question: str, codes: list[str]) -> list[str]:
-    normalized_question = _normalize_code(question)
-    return [
-        code
-        for code in codes
-        if any(key in normalized_question for key in _code_match_keys(code))
-    ]
-
-
-def _latest_version(session: Session, code: str) -> m.DocumentVersion | None:
-    document = session.scalar(select(m.Document).where(m.Document.code == code))
-    if document is None or not document.versions:
-        return None
-    return max(document.versions, key=lambda v: v.created_at)
-
-
-def _scoped_sources(session: Session, document_codes: list[str]) -> list[Source]:
-    """Every chunk of each named document's latest (most recently loaded)
-    revision — bypasses semantic ranking entirely, so a "summarize this
-    document" question gets the whole document, not just its top matches."""
-    sources: list[Source] = []
-    for code in document_codes:
-        latest = _latest_version(session, code)
-        if latest is None:
-            continue
-        for chunk in latest.chunks:
-            sources.append(_source_from_chunk(chunk, score=1.0))
-    return sources
-
-
-# The section's own banner heading (e.g. "RISK AND OPPORTUNITY ASSESSMENT
-# (Reviewed once in 12 months)") is chunk_type="heading", not one of the
-# row types above — but it's where section-level facts like review
-# frequency live, and its absence/presence is how the model would notice a
-# section has zero entries (e.g. "OPPORTUNITY MATRIX:" with no following
-# opportunity-type chunk). Confirmed live: a first version of this fetch
-# that pulled only the row chunk_types regressed a previously-correct
-# answer by losing the review-frequency fact that lives in the heading.
-_HEADING_KEYWORDS_BY_CHUNK_TYPE = {
-    "risk": ("risk",),
-    "opportunity": ("opportunity",),
-    "customer_requirement": ("customer",),
-    "revision_history": ("revision",),
-    "document_reference": ("reference",),
-}
-
-
-def _full_section_sources(
-    session: Session, document_codes: list[str], chunk_types: tuple[str, ...]
-) -> list[Source]:
-    """Every chunk of a specific structured, multi-row section (risk
-    matrix, CSR table, revision history, ...) across the named document(s),
-    plus that section's own heading chunk(s) — bypasses ranking entirely,
-    like _scoped_sources, but scoped to one section instead of the whole
-    document. See _FULL_SECTION_TRIGGERS for why this exists."""
-    heading_keywords = {kw for ct in chunk_types for kw in _HEADING_KEYWORDS_BY_CHUNK_TYPE.get(ct, ())}
-    sources: list[Source] = []
-    for code in document_codes:
-        latest = _latest_version(session, code)
-        if latest is None:
-            continue
-        for chunk in latest.chunks:
-            if chunk.chunk_type in chunk_types:
-                sources.append(_source_from_chunk(chunk, score=1.0))
-            elif chunk.chunk_type == "heading" and any(kw in chunk.text.lower() for kw in heading_keywords):
-                sources.append(_source_from_chunk(chunk, score=1.0))
-    return sources
-
-
-def _scoped_sources_ranked(
-    session: Session,
-    index,
-    bm25_index,
-    document_codes: list[str],
-    question: str,
-    limit: int = SCOPED_SEARCH_TOP_K,
-) -> list[Source]:
-    """Like _scoped_sources, but ranks each named document's own chunks by
-    relevance to the question (hybrid vector+BM25 search restricted to that
-    document's chunk ids) instead of returning every chunk unordered — see
-    SCOPED_SEARCH_TOP_K. Over-fetches and excludes heading/revision_history/
-    document_reference chunks the same way the corpus-wide ranked path does
-    — see _NOISE_CHUNK_TYPES."""
-    sources: list[Source] = []
-    for code in document_codes:
-        latest = _latest_version(session, code)
-        if latest is None:
-            continue
-        candidate_ids = {c.id for c in latest.chunks}
-        if not candidate_ids:
-            continue
-        hits = hybrid_search(
-            index,
-            bm25_index,
-            question,
-            top_k=limit * _HEADING_OVERFETCH_MULTIPLIER,
-            candidate_chunk_ids=candidate_ids,
-        )
-        sources.extend(
-            _fetch_sources(session, hits, exclude_chunk_types=_NOISE_CHUNK_TYPES, limit=limit)
-        )
-    return sources
-
-
-def _workflow_sources(version: m.DocumentVersion) -> list[Source]:
-    """The complete, correctly-ordered step sequence for one document
-    version's workflow, as its own citeable Source blocks — see
-    workflow_context_service.build_workflow_context. Empty if this document
-    has no extracted workflow (e.g. a non-process SOP) or no workflow
-    question was asked."""
-    if version.workflow is None:
-        return []
-    blocks = wf.build_workflow_context(version.workflow)
-    return [
-        Source(
-            document_code=version.document.code,
-            revision_number=version.revision_number,
-            chunk_type="step",
-            step_number=b.step_number,
-            page_number=b.page_number,
-            text=b.text,
-            score=1.0,
-        )
-        for b in blocks
-    ]
-
-
-def _top_hit_document_version(
-    session: Session, index, bm25_index, question: str
-) -> m.DocumentVersion | None:
-    """Best-guess target document for a workflow question that names no
-    document explicitly (e.g. "what are the steps to escalate a risk") —
-    the document holding the single highest-ranked hybrid-search hit."""
-    hits = hybrid_search(index, bm25_index, question, top_k=1)
-    if not hits:
-        return None
-    chunk_id, _score = hits[0]
-    chunk = session.get(m.DocumentChunk, chunk_id)
-    return chunk.document_version if chunk is not None else None
-
-
 def _finalize_sources(sources: list[Source], mode: str) -> list[Source]:
     """The single point where one question's complete, final retrieved-set
     and retrieval mode ("scoped" | "corpus") are both known together — after
-    workflow blocks (if any) are merged in, before context/prompt building.
-    A pure passthrough in production; exists as a stable seam for
+    workflow blocks (if any), dedupe and the allowed_document_codes filter
+    are all applied, before context/prompt building. A pure passthrough in
+    production; exists as a stable seam for
     evaluation/capture/instrumented_client.py to record from, since the
     source list is otherwise assembled from different branches/helpers
     depending on the question (scoped dump vs. ranked-scoped vs. corpus,
@@ -584,12 +343,13 @@ def _cited_keys(answer: str) -> set[tuple[str, str, int]]:
     return {(code.strip(), rev, int(page)) for code, rev, _step, page in _CITATION_RE.findall(answer)}
 
 
-def _run_tool_call(tool_call, diagrams: list[str]) -> str:
+def _run_tool_call(tool_call, diagrams: list[tuple[str | None, str]]) -> str:
     """Runs the tool and returns the message to feed back to the model.
     The actual Mermaid source is kept out of that message — it's stashed
-    in `diagrams` and appended to the answer by the caller once the model
-    is done, so the diagram's formatting never depends on the model
-    choosing to reproduce it correctly."""
+    in `diagrams` (as (title, mermaid) pairs; title is None for a single
+    diagram with no heading) and appended to the answer by the caller once
+    the model is done, so the diagram's formatting never depends on the
+    model choosing to reproduce it correctly."""
     if tool_call.function.name != "render_flowchart":
         return f"Error: unknown tool {tool_call.function.name!r}"
 
@@ -607,135 +367,132 @@ def _run_tool_call(tool_call, diagrams: list[str]) -> str:
 
     session = get_session()
     try:
-        mermaid = build_mermaid(session, document_code, revision_number, args.get("step_numbers"))
+        step_numbers = args.get("step_numbers")
+        if step_numbers:
+            # A focused view of specific steps — render as one diagram,
+            # same as always.
+            sections = [(None, build_mermaid(session, document_code, revision_number, step_numbers))]
+        else:
+            # The full flow — if the document actually holds more than one
+            # independent process (see build_mermaid_sections), each comes
+            # back separately titled instead of merged into one diagram.
+            sections = build_mermaid_sections(session, document_code, revision_number)
     finally:
         session.close()
 
-    diagrams.append(mermaid)
+    diagrams.extend(sections)
+    note = (
+        f" The document contains {len(sections)} separate processes, "
+        f"each rendered as its own titled diagram below — mention that "
+        f"and name them."
+        if len(sections) > 1
+        else ""
+    )
     return (
         "Flowchart rendered successfully. It will be shown to the user "
         "automatically below your answer — do not reproduce it or write "
         "any Mermaid syntax yourself. Just briefly describe in your own "
-        "words what it covers."
+        f"words what it covers.{note}"
     )
 
 
-def answer_question(question: str, history: list[HistoryTurn] | None = None) -> ChatAnswer:
-    index = load_index()
-    if index is None or index.ntotal == 0:
-        return ChatAnswer(
-            answer="No documents have been indexed yet — upload an SOP first.",
-            sources=[],
-        )
+def _retrieve(
+    session: Session,
+    index,
+    bm25_index,
+    question: str,
+    history: list[HistoryTurn] | None,
+    config: RagConfig,
+) -> tuple[list[Source], str, list[str]]:
+    """Resolves one question's complete retrieved-source list, the
+    retrieval mode ("scoped" | "corpus"), and the document codes it was
+    scoped to (empty for a corpus-wide question) — the body of what used
+    to be inline in answer_question() itself, factored out so both the
+    normal path and the wide-pool retry (retrieve_expanded, called from
+    answer_question) can share the same scope-resolution logic."""
+    known_codes = list(session.scalars(select(m.Document.code)).all())
+    mentioned = rs.mentioned_document_codes(question, known_codes)
+    if not mentioned and history:
+        # A follow-up like "show me the full flow" or "what about its
+        # risks?" names no document itself but is clearly still about
+        # whichever one recent turns were discussing — check those too
+        # before falling back to an unscoped corpus-wide search.
+        #
+        # Only trust this when the recent conversation has been about
+        # exactly one document continuously — if several different
+        # documents were mentioned, there's no single "whichever one" to
+        # fall back to, and scoping to all of them is usually wrong.
+        recent_text = " ".join(t.content for t in (history or [])[-MAX_HISTORY_TURNS:])
+        recent_mentioned = rs.mentioned_document_codes(recent_text, known_codes)
+        if len(recent_mentioned) == 1:
+            mentioned = recent_mentioned
 
-    from app.db import get_session
+    is_workflow_q = wf.is_workflow_question(question)
+    workflow_sources: list[Source] = []
 
-    session = get_session()
-    try:
-        known_codes = list(session.scalars(select(m.Document.code)).all())
-        mentioned = _mentioned_document_codes(question, known_codes)
-        if not mentioned and history:
-            # A follow-up like "show me the full flow" or "what about its
-            # risks?" names no document itself but is clearly still about
-            # whichever one recent turns were discussing — check those too
-            # before falling back to an unscoped corpus-wide search, or a
-            # follow-up like this would get citations from unrelated SOPs
-            # even when the model (reading the same history) answers about
-            # the right one.
-            #
-            # Only trust this when the recent conversation has been about
-            # exactly one document continuously — if several different
-            # documents were mentioned, there's no single "whichever one"
-            # to fall back to, and scoping to all of them is usually wrong.
-            # Confirmed live: a fresh, unrelated corpus-wide question asked
-            # after a conversation spanning 4 different documents was
-            # wrongly scoped to just those 4 instead of searching the
-            # whole corpus.
-            recent_text = " ".join(t.content for t in (history or [])[-MAX_HISTORY_TURNS:])
-            recent_mentioned = _mentioned_document_codes(recent_text, known_codes)
-            if len(recent_mentioned) == 1:
-                mentioned = recent_mentioned
-        bm25_index = bm25_store_service.load_bm25_index()
-        is_workflow_q = wf.is_workflow_question(question)
-        workflow_sources: list[Source] = []
-
-        if mentioned:
-            if is_workflow_q:
-                for code in mentioned:
-                    latest = _latest_version(session, code)
-                    if latest is not None:
-                        workflow_sources.extend(_workflow_sources(latest))
-            full_section_types = _full_section_chunk_types(question)
-            if _is_whole_document_request(question):
-                # Genuine whole-document request: fetch the entire chunk
-                # set directly, since a summary needs everything indexed
-                # for it, not just the top matches for this one question.
-                sources = _scoped_sources(session, mentioned)
-            elif full_section_types is not None:
-                # A full-section request (e.g. "the complete risk matrix"):
-                # fetch every row of that section directly, unranked — see
-                # _FULL_SECTION_TRIGGERS.
-                sources = _full_section_sources(session, mentioned, full_section_types)
-            else:
-                # A narrower scoped question: rank this document's own
-                # chunks instead of handing the model every chunk unordered
-                # (see SCOPED_SEARCH_TOP_K).
-                sources = _scoped_sources_ranked(session, index, bm25_index, mentioned, question)
+    if mentioned:
+        if is_workflow_q:
+            for code in mentioned:
+                latest = rs._latest_version(session, code)
+                if latest is not None:
+                    workflow_sources.extend(_workflow_sources(latest))
+        full_section_types = rs.full_section_chunk_types(question)
+        if rs.is_whole_document_request(question):
+            sources = _scoped_sources(session, mentioned)
+        elif full_section_types is not None:
+            sources = rs.full_section_sources(session, mentioned, full_section_types)
         else:
-            if is_workflow_q:
-                top_version = _top_hit_document_version(session, index, bm25_index, question)
-                if top_version is not None:
-                    workflow_sources = _workflow_sources(top_version)
-            # No document named: rank across the whole corpus (hybrid
-            # vector+BM25), bounded to CORPUS_SEARCH_TOP_K so prompt size
-            # stays independent of how many documents are indexed in total.
-            hits = hybrid_search(index, bm25_index, question, top_k=CORPUS_SEARCH_TOP_K * _HEADING_OVERFETCH_MULTIPLIER)
-            sources = _fetch_sources(
-                session, hits, exclude_chunk_types=_NOISE_CHUNK_TYPES, limit=CORPUS_SEARCH_TOP_K
-            )
+            limit = rs.scoped_top_k(question, config)
+            sources = _scoped_sources_ranked(session, index, bm25_index, mentioned, question, limit, config=config)
 
-        # Workflow blocks go first: one authoritative, correctly-ordered
-        # unit the model can transcribe directly for a step-sequence
-        # question, ahead of (not instead of) the normally retrieved
-        # chunks, so a question combining a workflow ask with something
-        # else ("list the steps and the related risks") still gets both.
-        sources = _finalize_sources(workflow_sources + sources, "scoped" if mentioned else "corpus")
-        document_index = build_catalog_markdown(session)
-    finally:
-        session.close()
+        if not sources and not workflow_sources and config.enable_corpus_fallback:
+            sources = rs.corpus_fallback_sources(session, index, bm25_index, question, config)
+        mode = "scoped"
+    else:
+        if is_workflow_q:
+            top_version = _top_hit_document_version(session, index, bm25_index, question, config=config)
+            if top_version is not None:
+                workflow_sources = _workflow_sources(top_version)
+        top_k = rs.corpus_top_k(question, config)
+        hits = hybrid_search(
+            index, bm25_index, question,
+            top_k=top_k * config.noise_overfetch_multiplier, config=config,
+        )
+        sources = _fetch_sources(
+            session, hits, exclude_chunk_types=rs._NOISE_CHUNK_TYPES, limit=top_k
+        )
+        mode = "corpus"
 
-    if not sources:
-        return ChatAnswer(answer="I could not find anything relevant in the indexed documents.", sources=[])
+    merged = rs.dedupe_sources(workflow_sources + sources)
+    merged = rs.filter_allowed(merged, config.allowed_document_codes)
+    # Both no-ops unless explicitly enabled (RAG_ENABLE_RERANKER /
+    # RAG_PRECISION_MODE=best — off under every profile by default, see
+    # rag_config.py) — ranking/page-selection passes over the already
+    # scope-resolved set, applied after workflow-block merge, dedupe and
+    # the permission filter so neither ever operates on a stale or
+    # unfiltered list.
+    merged = reranker_service.rerank(merged, question, config)
+    merged = precision_best.apply_precision_best(merged, question, config)
+    return merged, mode, mentioned
 
-    context = _build_context(sources)
-    settings = get_settings()
-    client = get_client()
 
-    kwargs = {}
-    if settings.reasoning_effort:
-        kwargs["reasoning_effort"] = settings.reasoning_effort
-
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for turn in (history or [])[-MAX_HISTORY_TURNS:]:
-        messages.append({"role": turn.role, "content": turn.content})
-    index_block = f"Available documents:\n{document_index}\n\n" if document_index else ""
-    messages.append(
-        {"role": "user", "content": f"{index_block}Context:\n{context}\n\nQuestion: {question}"}
-    )
-
+def _generate(
+    client, settings, messages: list[dict], kwargs: dict
+) -> tuple[str, list[tuple[str | None, str]], list[dict]]:
+    """One full tool-call round-trip loop: calls the model, runs any
+    render_flowchart tool calls it makes, and returns (answer_text,
+    diagrams, updated_messages) — `messages` is extended in place with
+    whatever assistant/tool turns happened, so a caller that regenerates
+    afterward (validation loop, not-found retry) continues the same
+    conversation rather than starting over."""
     response = client.chat.completions.create(
-        model=settings.chat_deployment,
-        messages=messages,
-        tools=[FLOWCHART_TOOL],
-        **kwargs,
+        model=settings.chat_deployment, messages=messages, tools=[FLOWCHART_TOOL], **kwargs
     )
-
-    diagrams: list[str] = []
+    diagrams: list[tuple[str | None, str]] = []
     for _ in range(MAX_TOOL_ROUNDS):
         message = response.choices[0].message
         if not message.tool_calls:
             break
-
         messages.append(
             {
                 "role": "assistant",
@@ -754,21 +511,107 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
             messages.append(
                 {"role": "tool", "tool_call_id": tc.id, "content": _run_tool_call(tc, diagrams)}
             )
-
         response = client.chat.completions.create(
-            model=settings.chat_deployment,
-            messages=messages,
-            tools=[FLOWCHART_TOOL],
-            **kwargs,
+            model=settings.chat_deployment, messages=messages, tools=[FLOWCHART_TOOL], **kwargs
         )
 
     answer = response.choices[0].message.content or ""
+    return answer, diagrams, messages
+
+
+def answer_question(question: str, history: list[HistoryTurn] | None = None) -> ChatAnswer:
+    config = get_rag_config()
+    index = load_index()
+    if index is None or index.ntotal == 0:
+        return ChatAnswer(
+            answer="No documents have been indexed yet — upload an SOP first.",
+            sources=[],
+        )
+
+    from app.db import get_session
+
+    session = get_session()
+    try:
+        bm25_index = bm25_store_service.load_bm25_index()
+        sources, mode, mentioned = _retrieve(session, index, bm25_index, question, history, config)
+        sources = _finalize_sources(sources, mode)
+        document_index = build_catalog_markdown(session)
+    finally:
+        session.close()
+
+    if not sources:
+        return ChatAnswer(answer="I could not find anything relevant in the indexed documents.", sources=[])
+
+    context = _build_context(sources)
+    settings = get_settings()
+    client = get_client()
+
+    kwargs = {}
+    if settings.chat_reasoning_effort:
+        kwargs["reasoning_effort"] = settings.chat_reasoning_effort
+
+    messages = [{"role": "system", "content": _system_prompt(config)}]
+    for turn in (history or [])[-MAX_HISTORY_TURNS:]:
+        messages.append({"role": turn.role, "content": turn.content})
+    index_block = f"Available documents:\n{document_index}\n\n" if document_index else ""
+    messages.append(
+        {"role": "user", "content": f"{index_block}Context:\n{context}\n\nQuestion: {question}"}
+    )
+
+    answer, diagrams, messages = _generate(client, settings, messages, kwargs)
+
+    # Guarded wide-pool retry: the model itself said the context didn't
+    # contain what was asked — try once more with a much wider candidate
+    # pool before giving up. Never more than this one extra attempt
+    # regardless of what the retry produces.
+    if config.enable_retrieve_expanded and rs.looks_like_not_found(answer):
+        session = get_session()
+        try:
+            expanded = rs.retrieve_expanded(session, index, bm25_index, question, config, document_codes=mentioned)
+            expanded = rs.filter_allowed(rs.dedupe_sources(expanded), config.allowed_document_codes)
+        finally:
+            session.close()
+        if expanded:
+            sources = expanded
+            context = _build_context(sources)
+            messages[-1] = {
+                "role": "user",
+                "content": f"{index_block}Context:\n{context}\n\nQuestion: {question}",
+            }
+            answer, more_diagrams, messages = _generate(client, settings, messages, kwargs)
+            diagrams.extend(more_diagrams)
+
+    # Bounded validate-and-regenerate loop: deterministic + LLM-verifier
+    # checks against the final answer and its sources; regenerate once
+    # (never more, regardless of what the regenerated answer looks like)
+    # with the specific problems fed back to the model.
+    if config.enable_validation_loop:
+        for _attempt in range(max(0, config.max_regenerate_attempts)):
+            result = validation.validate(question, answer, sources, client=client, model=settings.chat_deployment)
+            if result.ok:
+                break
+            messages.append({"role": "assistant", "content": answer})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "A quality check found the following problem(s) with your answer "
+                        "above:\n- " + "\n- ".join(result.issues) + "\n\nRevise your answer to "
+                        "fix these specific problems, using only the context already given — "
+                        "do not introduce new, unsupported claims."
+                    ),
+                }
+            )
+            answer, more_diagrams, messages = _generate(client, settings, messages, kwargs)
+            diagrams.extend(more_diagrams)
 
     cited = _cited_keys(answer)
     if cited:
         sources = [s for s in sources if (s.document_code, s.revision_number, s.page_number) in cited]
 
-    for mermaid in diagrams:
+    for title, mermaid in diagrams:
+        if title:
+            answer += f"\n\n**{title}**"
         answer += f"\n\n```mermaid\n{mermaid}\n```"
 
     return ChatAnswer(answer=answer, sources=sources)

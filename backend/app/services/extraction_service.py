@@ -22,7 +22,7 @@ from pathlib import Path
 import pymupdf
 
 from app.models.extraction_schema import RawSopExtraction, VerificationResult, to_sop_extraction
-from app.llm_config import get_client, get_settings
+from app.llm_config import get_extraction_client, get_extraction_settings
 from app.models.schema import SopExtraction
 
 _RENDER_DPI = 200
@@ -62,7 +62,28 @@ key_points is a highlights list, not a restatement of every workflow
 step.
 
 For flow pages specifically:
-- Walk the flow column top to bottom, left page to right page. Each
+- GOVERNING RULE, above every other instruction below: a workflow_transition
+  exists only where you can point to an actual drawn line with an
+  arrowhead connecting two shapes, followed in the direction the
+  arrowhead points. The SL.No/step-number column and a box's vertical
+  position in the table tell you nothing about what connects to what —
+  they only supply the number to print on that step's own label.
+  Consecutive step numbers (step 6 directly above step 7), or two boxes
+  simply sitting next to or below each other, are NEVER by themselves
+  evidence of a direct transition between them. A real flow routinely
+  forks, skips numbers, detours through a dead-end reference box, or
+  merges — so treat "step N connects straight to step N+1" as something
+  you must find a specific arrow to justify, not as the default you fall
+  back to when a page doesn't obviously match one of the named patterns
+  below. When you are about to emit step N -> step N+1, first find the
+  line leaving N's box and trace it with your eyes to whatever shape its
+  arrowhead actually enters — only emit that transition if the shape it
+  lands on is in fact step N+1; if the line forks, detours, or lands
+  somewhere else, follow the rules below instead.
+- Walk the flow column top to bottom, left page to right page, to locate
+  every shape on the page — this ordering is only a convenient way to
+  make sure you notice every box, diamond and connector; it is not
+  evidence of how they connect. Each
   shape is a node: Start, an activity (has a step number in the
   adjoining column), a decision (a diamond, with 2+ labelled outgoing
   branches such as "OK"/"NOT OK"), a lettered connector (a small
@@ -81,10 +102,30 @@ For flow pages specifically:
   connector's letter in a side note's nearest_connector_label if that
   helps tie a nearby annotation to the right spot, but the transition
   graph itself must contain only real nodes.
-- A box with no step number next to it, attached near another step, is
-  a side note (e.g. a bypass condition like "if X not applicable, skip
-  to here") — capture it as a side note tied to the nearest step, do
-  not invent a step number for it.
+- A box with no step number next to it, attached near another step and
+  carrying no flow impact of its own (e.g. a reference to an external
+  system/schedule, a timing/SLA aside, a label naming what a nearby
+  arrow means), is a side note — capture it as a side note, and always
+  set its nearest_step_number to the step number it is visually
+  attached to; never leave nearest_step_number null when a specific
+  step is identifiable from its position on the page. Do not invent a
+  step number for the side note itself.
+- A bypass/skip condition (e.g. "if X not applicable, skip to here", "if
+  Proto is not Applicable") is NOT just a side note — it marks a real
+  conditional branch: a drawn or clearly implied arrow that skips one or
+  more steps under that condition. For this case you must do BOTH: (1)
+  capture the condition text as a side note, tied to the nearest step,
+  same as above, AND (2) separately emit the branch itself as its own
+  workflow_transition — from_step is the step the bypass branches off
+  of, to_step is the step it rejoins at (the step the skip arrow actually
+  points into), and condition is the bypass text itself (e.g. "if Proto
+  is not Applicable"). Do not record a bypass condition only as an
+  unanchored side note with no matching transition — that leaves the
+  branch invisible in the reconstructed flow. If you cannot tell exactly
+  which two steps it connects from what is drawn, still emit your best
+  single reading as the transition, but set its uncertain=true and give
+  a specific uncertainty_note — never omit the transition entirely just
+  because the exact endpoints take inference.
 - Some rows fan out into two or more boxes drawn side by side under one
   shared step number (one row in the SL.No/step column, e.g. "Lab
   Validation" / "Fitment Trial (If Required)" / "Field Trial (If
@@ -142,6 +183,25 @@ For flow pages specifically:
     directly. If the arrow instead enters an adjacent unnumbered box,
     the transition's target is that unnumbered box, not the numbered
     step beside it — even though they're drawn in the same table row.
+- A plain activity box (not a decision diamond) can still fork into two
+  paths via an ordinary T-junction on its outgoing line: one branch
+  continues straight down, skipping one or more rows, into a LATER
+  numbered step; the other branch turns aside into a nearby box — often
+  a numbered one — that has no drawn arrow leaving it at all (a common
+  case: a box whose text is just a cross-reference to another SOP, e.g.
+  "SOP-0710 New Supplier Evaluation, Selection & Approval", sitting
+  between the forking step and the step the straight line actually
+  reaches). When you see a T-junction like this, emit BOTH paths as
+  their own workflow_transition from the forking step — one into the
+  box it turns aside into, and one directly into the later numbered
+  step the straight line reaches. Do NOT render this as a single chain
+  (forking step -> aside box -> later step) unless a drawn arrow
+  genuinely leaves the aside box and enters the later step; a dead-end
+  reference box must not be spliced into the main sequence just because
+  it is drawn between two steps that are numbered consecutively. Before
+  adding step N -> step N+1 as a direct, sequential hop, always check
+  whether step N's arrow actually forks like this instead of running
+  straight into N+1.
 - Emit one workflow_transition per outgoing path from every real node,
   including every decision branch, every loop-back, every bypass, and
   every secondary-column hop and merge point — but, per the connector
@@ -187,6 +247,16 @@ For flow pages specifically:
   extract, and do not paraphrase it. This does not include ordinary
   column headers within a table (e.g. "ISSUE", "RISK", "CONTROL
   REFERENCE") — only a title/banner for the table or section as a whole.
+- Final self-check before you finalize workflow_transitions: go through
+  every transition you are about to emit between two numbered steps. For
+  each one, confirm again, by looking at the actual page image, that you
+  can point to the specific drawn arrowhead that justifies it — not that
+  the two step numbers merely happen to be consecutive. Pay particular
+  attention to any step whose own box text is itself a bare cross-
+  reference to another document/SOP (a strong sign it is a dead-end
+  branch box per the T-junction rule above, not a sequential hop), and to
+  any step that sits visually offset from the main column rather than
+  directly in line with it.
 
 Rules:
 - Never invent or guess. If an abbreviation's expansion is not written
@@ -240,6 +310,16 @@ Look only for:
   through that box to missing_transitions AND list the skipping
   transition in removed_transitions, so it isn't kept alongside the new,
   correct path.
+- A known transition between two steps whose numbers are simply
+  consecutive (step N -> step N+1) that was recorded WITHOUT actually
+  confirming a drawn arrow runs directly between those two shapes.
+  Re-check every such transition against the page image specifically: if
+  N's real outgoing line instead forks (one branch skipping ahead to a
+  later step, another detouring into a dead-end box such as a bare
+  cross-reference to another SOP, per the T-junction rule above), or
+  lands on a different box entirely, the known transition is wrong — add
+  the correct path(s) to missing_transitions and list the wrong one in
+  removed_transitions.
 
 Do not re-report anything already correctly in the list below, and do not
 rename or restate existing steps. If, after careful comparison, everything
@@ -343,8 +423,8 @@ def _render_pages(pdf_path: Path) -> tuple[list[dict], int]:
 
 def extract_sop(pdf_path: Path | str) -> SopExtraction:
     pdf_path = Path(pdf_path)
-    settings = get_settings()
-    client = get_client()
+    settings = get_extraction_settings()
+    client = get_extraction_client()
 
     page_images, page_count = _render_pages(pdf_path)
 
