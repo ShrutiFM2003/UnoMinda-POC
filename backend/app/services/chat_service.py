@@ -343,6 +343,32 @@ def _cited_keys(answer: str) -> set[tuple[str, str, int]]:
     return {(code.strip(), rev, int(page)) for code, rev, _step, page in _CITATION_RE.findall(answer)}
 
 
+_TRAILING_PUNCTUATION_SPACE_RE = re.compile(r"[ \t]+([.,;:])")
+_REPEATED_SPACE_RE = re.compile(r"[ \t]{2,}")
+
+# A single citation's own text, with no surrounding parens — reused below
+# to also match several citations bundled into one parenthetical, e.g.
+# "(SOP-0711 rev05, step 1, p.1; SOP-0711 rev05, step 2, p.1)", which the
+# model sometimes writes when a point draws on multiple steps. _CITATION_RE
+# alone only matches one citation per "(...)" and leaves a multi-citation
+# group like that untouched (confirmed live).
+_CITATION_UNIT = r"[A-Za-z0-9][A-Za-z0-9\- ]*?\s+rev[\w.]+(?:,\s*step\s*\d+)?,\s*p\.\d+"
+_CITATION_GROUP_RE = re.compile(rf"\(\s*{_CITATION_UNIT}(?:\s*;\s*{_CITATION_UNIT})*\s*\)")
+
+
+def _strip_inline_citations(answer: str) -> str:
+    """Removes the visible "(SOP-0719 rev04, step 5, p.1)"-style inline
+    citation markers (single or several bundled into one parenthetical)
+    from the answer text shown to the user. Called only after
+    _cited_keys(answer) has already parsed the (unmodified) answer for the
+    sources-list filtering above — that filtering logic is unaffected by
+    this, since it already ran against the original text."""
+    stripped = _CITATION_GROUP_RE.sub("", answer)
+    stripped = _TRAILING_PUNCTUATION_SPACE_RE.sub(r"\1", stripped)
+    stripped = _REPEATED_SPACE_RE.sub(" ", stripped)
+    return "\n".join(line.rstrip() for line in stripped.split("\n")).strip()
+
+
 def _run_tool_call(tool_call, diagrams: list[tuple[str | None, str]]) -> str:
     """Runs the tool and returns the message to feed back to the model.
     The actual Mermaid source is kept out of that message — it's stashed
@@ -608,6 +634,8 @@ def answer_question(question: str, history: list[HistoryTurn] | None = None) -> 
     cited = _cited_keys(answer)
     if cited:
         sources = [s for s in sources if (s.document_code, s.revision_number, s.page_number) in cited]
+
+    answer = _strip_inline_citations(answer)
 
     for title, mermaid in diagrams:
         if title:
